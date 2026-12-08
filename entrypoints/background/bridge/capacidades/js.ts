@@ -1,6 +1,6 @@
 import { debuggerManager as dm, siteSimples } from '../../debugger-manager';
 import type { ModuloCapacidades } from './registro';
-import { TEXTOS_DESTRUTIVOS, hostFinanceiro } from '../policy';
+import { TEXTOS_DESTRUTIVOS, TEXTOS_INOFENSIVOS, hostFinanceiro } from '../policy';
 
 /**
  * Roda JS na pagina e devolve o retorno.
@@ -55,7 +55,7 @@ import { TEXTOS_DESTRUTIVOS, hostFinanceiro } from '../policy';
  * ── Obra 20 — docs/obra-20260904/20-javascript-fura-o-modo-somente-leitura.md ──
  *
  * `cap_js` nao entrava em `nomesQueAlteram()` (nunca declarou `altera`), entao
- * `document.querySelector('form').submit()` rodava liso na aba do usuário
+ * `document.querySelector('form').submit()` rodava liso na aba do usuario
  * mesmo em modo leitura — o furo mais largo da barreira. Marcar `altera: true`
  * incondicional consertaria isso, mas bloquearia TODO `browser_javascript` na
  * aba dele, leitura pura inclusa — e "olha isso aqui" e leitura.
@@ -68,7 +68,7 @@ import { TEXTOS_DESTRUTIVOS, hostFinanceiro } from '../policy';
  * de efeito colateral" e ABORTA antes de qualquer escrita observavel, com uma
  * excecao propria, em vez de deixar o efeito acontecer.
  *
- * MEDIDO na ponte de verdade em 05/09/2026 (aba-cobaia, nunca a do usuário —
+ * MEDIDO na ponte de verdade em 05/09/2026 (aba-cobaia, nunca a do usuario —
  * ver bridge-server/test/js-somente-leitura.js), 10 casos:
  *
  *   - leitura pura (`document.title`) — PASSA, devolve o valor normal.
@@ -91,7 +91,7 @@ import { TEXTOS_DESTRUTIVOS, hostFinanceiro } from '../policy';
  *
  *     CUSTO disto, que nao estava escrito em lugar nenhum ate agora: como
  *     QUALQUER `await` aborta (nao so um `await` que precede escrita),
- *     NENHUM JS assincrono que use `await` funciona na aba do usuário em
+ *     NENHUM JS assincrono que use `await` funciona na aba do usuario em
  *     modo somente leitura — nem um `await` de LEITURA pura (por exemplo
  *     `await fetch(url).then(r => r.json())` so para ler algo da rede, ou
  *     qualquer `await` numa Promise que so espera um timer). Quem for usar
@@ -138,7 +138,7 @@ type ExceptionDetails = {
  * Obra 16 (docs/obra-20260904/16-timeout-configuravel.md), REDESENHADA em
  * 06/09/2026 depois de o cetico medir e reprovar a primeira versao.
  *
- * MEDIDO na ponte de verdade (Chrome do usuário), tres vezes, sempre igual:
+ * MEDIDO na ponte de verdade (Chrome do usuario), tres vezes, sempre igual:
  *
  *   browser_javascript({ codigo: 'new Promise(r => setTimeout(() => r(1), 3000))', timeout_ms: 1000 })
  *
@@ -589,13 +589,14 @@ const SCRIPT_FREIO = String.raw`(function (cfg) {
     var c = el.closest ? (el.closest('button,a,[role="button"],input,summary,[onclick]') || el) : el;
     if (ehAba(c)) return null;
     var rs = rotulos(c);
-    // Liberado pelo usuário (22/10/2026): "Protocolar Inicial" no PJe do TJ-RO
+    // Liberado pelo usuario (22/10/2026): "Protocolar Inicial" no PJe do TJ-RO
     // so abre o resumo; texto exato e host (policy.ts, LIBERADOS_POR_SITE).
     var hostAqui = String(location.hostname || '').toLowerCase();
     if ((hostAqui === 'tjro.jus.br' || /\.tjro\.jus\.br$/.test(hostAqui)) && rs.length
       && rs.every(function (x) { return norm(x).trim().replace(/\s+/g, ' ') === 'protocolar inicial'; })) return null;
     for (var i = 0; i < rs.length; i++) {
       var t = norm(rs[i]);
+      for (var k = 0; k < (cfg.inofensivos || []).length; k++) t = t.split(cfg.inofensivos[k]).join(' ');
       for (var j = 0; j < cfg.destrutivos.length; j++) {
         if (t.indexOf(cfg.destrutivos[j]) >= 0) {
           return { texto: String(rs[i]).trim().slice(0, 80), gatilho: cfg.destrutivos[j] };
@@ -659,6 +660,7 @@ async function instalarFreioDoJs(tabId: number, freio: FreioDoJs): Promise<void>
   const url = await chrome.tabs.get(tabId).then((t) => t.url).catch(() => undefined);
   const cfg = {
     destrutivos: TEXTOS_DESTRUTIVOS,
+    inofensivos: TEXTOS_INOFENSIVOS,
     confirmado: freio.confirmado,
     financeiro: hostFinanceiro(url),
   };

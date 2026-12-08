@@ -36,7 +36,7 @@ export interface Veredito {
   /** true quando `confirm: true` resolve; false quando e proibido de todo jeito. */
   confirmavel?: boolean;
   motivo?: string;
-  /** v6.1 (f): o usuário foi avisado por notificacao com botoes; o agente espera com browser_decisao. */
+  /** v6.1 (f): o usuario foi avisado por notificacao com botoes; o agente espera com browser_decisao. */
   decisaoId?: string;
 }
 
@@ -47,10 +47,26 @@ const HOSTS_FINANCEIROS = [
   'bb.com.br', 'caixa.gov.br', 'bradesco.com.br', 'itau.com.br', 'santander.com.br',
   'nubank.com.br', 'bancointer.com.br', 'inter.co', 'c6bank.com.br', 'sicoob.com.br',
   'sicredi.com.br', 'safra.com.br', 'btgpactual.com', 'banconeon.com.br', 'original.com.br',
-  'picpay.com', 'mercadopago.com.br', 'infinitepay.io', 'pagseguro.uol.com.br',
+  // infinitepay.io saiu em 04/12/2026 a pedido do usuario: o site so cria e acompanha cobrancas
+  // (nao faz Pix nem transferencia). As palavras de TEXTOS_DESTRUTIVOS continuam valendo la.
+  'picpay.com', 'mercadopago.com.br', 'pagseguro.uol.com.br',
   'paypal.com', 'stripe.com', 'wise.com', 'binance.com', 'coinbase.com',
   'mercadobitcoin.com.br', 'foxbit.com.br',
 ];
+
+/**
+ * Frases que contem palavra de TEXTOS_DESTRUTIVOS mas nao apagam nada do usuario (08/12/2026: "Remover
+ * plano de fundo" do Flow/Nano Banana 3 gera imagem nova). Sao tiradas do texto antes de procurar gatilho.
+ */
+export const TEXTOS_INOFENSIVOS = [
+  'remover plano de fundo', 'remover fundo', 'remove background', 'background_replace',
+];
+
+export function semInofensivos(texto: string): string {
+  let t = texto.toLowerCase();
+  for (const f of TEXTOS_INOFENSIVOS) t = t.split(f).join(' ');
+  return t;
+}
 
 export const TEXTOS_DESTRUTIVOS = [
   'excluir', 'exclusao', 'deletar', 'delete', 'remover', 'remove', 'apagar',
@@ -190,15 +206,18 @@ function pressKeyAtiva(key: string, modifiersParam: string[] | undefined, d: Des
 function cliqueEhIrreversivel(d: DescritorDeElemento): { gatilho: string; textoExibido: string } | null {
   const candidatos = [d.texto, d.ariaLabel].filter((c): c is string => Boolean(c && c.trim()));
   const gatilho = candidatos.reduce<string | undefined>(
-    (achado, c) => achado ?? TEXTOS_DESTRUTIVOS.find((t) => c.toLowerCase().includes(t)),
+    (achado, c) => achado ?? TEXTOS_DESTRUTIVOS.find((t) => semInofensivos(c).includes(t)),
     undefined,
   );
   if (!gatilho || d.ehAba) return null;
+  // Clicar num CAMPO de texto so poe o cursor nele (08/12/2026: o campo "Remover cat" do Flow era barrado).
+  if (d.role === 'textbox' || d.role === 'searchbox' || d.tag === 'textarea'
+    || (d.tag === 'input' && !['button', 'submit', 'image', 'reset'].includes((d.tipo || '').toLowerCase()))) return null;
   return { gatilho, textoExibido: (d.texto || d.ariaLabel || '').trim().slice(0, 80) };
 }
 
 /**
- * Liberacoes por site autorizadas pelo usuário (22/10/2026): o texto EXATO
+ * Liberacoes por site autorizadas pelo usuario (22/10/2026): o texto EXATO
  * casa e o host bate. "Protocolar Inicial" no PJe do TJ-RO so abre o resumo do
  * cadastro (aba RichFaces com onclick, que a prova de aba nao aceita); quem
  * protocola e o botao de assinar, que segue barrado.
@@ -213,6 +232,15 @@ export function liberadoPorSite(url: string | undefined, d: DescritorDeElemento)
   try { host = new URL(url).hostname.toLowerCase(); } catch { return false; }
   const textos = [d.texto, d.ariaLabel].map((c) => (c ?? '').trim().toLowerCase().replace(/\s+/g, ' ')).filter(Boolean);
   if (!textos.length) return false;
+  // 08/12/2026, pedido do usuario: no editor do Flow (Nano Banana 3), a lixeira da REGIAO (pilula
+  // aria-label "Remover", icone "delete") gera uma versao nova da imagem sem a regiao; nao apaga midia.
+  // So ela: a lixeira da grade tem outro rotulo ("Excluir") e segue barrada.
+  if ((host === 'flow.google.com' || host.endsWith('.flow.google.com'))
+    // 'ponte-pilula' = a mesma pilula marcada pelo browser_flow_editar para clicar pelo no
+    && ['remover', 'ponte-pilula'].includes((d.ariaLabel ?? '').trim().toLowerCase())
+    && ['delete', 'remover', 'delete remover', 'deleteremover'].includes((d.texto ?? '').trim().toLowerCase().replace(/\s+/g, ' '))) {
+    return true;
+  }
   return LIBERADOS_POR_SITE.some((l) => (host === l.host || host.endsWith(`.${l.host}`))
     && textos.every((t) => t === l.texto));
 }
@@ -419,7 +447,7 @@ async function avaliarSemDecisao(
 }
 
 /**
- * v6.1 (f): o freio com decisao por notificacao. Quando a acao e barrada E o usuário pode resolver
+ * v6.1 (f): o freio com decisao por notificacao. Quando a acao e barrada E o usuario pode resolver
  * (`confirmavel`), em vez de so devolver o erro, abre uma decisao com botoes "Aprovar uma vez" /
  * "Negar" no Windows. Aprovada, a MESMA acao passa uma vez (aba e alvo iguais, ate 60 s) quando o
  * agente repete. Veto de senha (nao confirmavel) e acao ja confirmada com `confirm: true` seguem como
