@@ -43,6 +43,8 @@ Com o Flow logado no seu Chrome (plano pago do Google, ex.: Google AI Pro):
 | `browser_flow_gerar` | Escreve o pedido, envia, espera terminar e devolve o que nasceu. Com `baixar: "2K"`, já baixa tudo no fim (imagem ou vídeo) |
 | `browser_flow_incluir` | Anexa ao pedido uma imagem ou personagem do projeto, pelo nome |
 | `browser_flow_esperar` | Espera uma geração longa (vídeo) terminar |
+| `browser_flow_editar` | Editor do Nano Banana 3: escolhe uma região da imagem e extrai (PNG transparente), tira o fundo, muda a cor, edita por texto ou apaga |
+| `browser_flow_saldo` | Mostra quantos créditos a conta tem |
 | `browser_flow_baixar` | Baixa imagens em 2K ou vídeos em 720p (`videos: 2` = os 2 mais recentes; vídeo gerado em 360p sai aprimorado), já com o nome que você escolher |
 
 Na prática você só fala com o Claude: *"gera no meu projeto do Flow uma arte 3:4 de um café
@@ -52,7 +54,7 @@ Para tirar **bom resultado** (prompt, arte que vira molde, rascunho de layout, c
 use junto a skill **google-flow**, que está na pasta [`skill-google-flow`](skill-google-flow/) (como instalar no LEIA-ME de lá).
 
 Também tem ferramentas de uma chamada para o **Google AI Studio**
-(`browser_aistudio_gerar`, `browser_aistudio_esperar`) e para o site do **Gemini**
+(`browser_aistudio_gerar`, `browser_aistudio_esperar`; com o Nano Banana 3, imagem até 8K e PNG transparente) e para o site do **Gemini**
 (`browser_gemini_imagem`, `browser_gemini_video`).
 
 ### Travas de segurança (ligadas por padrão)

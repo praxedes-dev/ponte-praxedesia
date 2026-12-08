@@ -68,7 +68,7 @@ const ACOES_QUE_ALTERAM_MOTOR = new Set([
   //
   // Nao e leitura por dois motivos independentes:
   //   1. sobrescreve a AREA DE TRANSFERENCIA do Windows. E estado da maquina
-  //      do usuário, nao da pagina: "olha isso aqui" nao pode apagar o que
+  //      do usuario, nao da pagina: "olha isso aqui" nao pode apagar o que
   //      ele tinha copiado para colar em outro lugar.
   //   2. o fallback do `case 'copy_to_clipboard'` (execution-engine) CRIA um
   //      `<textarea>`, ANEXA em `document.body`, chama `select()` — que rouba
@@ -130,10 +130,10 @@ function ehPaginaInterna(url: string | undefined): boolean {
 /**
  * O incidente do PJe (11/09/2026): a faxina por ociosidade fechava a aba do
  * agente sem distinguir "abandonou o trabalho" de "terminou e esta esperando
- * o usuário assinar". A rede de seguranca (ver `encerrar`, `opts.viaFaxina`)
+ * o usuario assinar". A rede de seguranca (ver `encerrar`, `opts.viaFaxina`)
  * so ENTREGA a aba ao usuario quando ela e "de verdade" — o resto (branco,
  * pagina interna) continua sendo fechado como sempre, senao toda aba de
- * teste (example.com, about:blank) iria parar na janela do usuário.
+ * teste (example.com, about:blank) iria parar na janela do usuario.
  */
 function ehPaginaReal(url: string | undefined): boolean {
   if (!url || url === 'about:blank') return false;
@@ -141,11 +141,11 @@ function ehPaginaReal(url: string | undefined): boolean {
 }
 
 /**
- * Resposta que o agente recebe quando o usuário aperta "Parar tudo" no painel.
+ * Resposta que o agente recebe quando o usuario aperta "Parar tudo" no painel.
  * Vale para o comando que estava rodando e, ate ele liberar, para todo comando
  * novo dos agentes que estavam conectados: erro claro, sem convite a tentar de novo.
  */
-export const MSG_PARADO = 'parado pelo usuário — não repita; pergunte a ele. '
+export const MSG_PARADO = 'parado pelo usuario — não repita; pergunte a ele. '
   + 'A ponte foi interrompida de propósito: nada seguirá até ele liberar os agentes no painel.';
 
 /** Depois do "Parar tudo", por quanto tempo nenhuma aba nova nasce (comando que ja estava a meio caminho). */
@@ -186,6 +186,8 @@ const KEEPALIVE_WS_MS = 20_000;
  * Existe para nao piscar entre dois comandos seguidos (o agente costuma mandar
  * varios em fila). Passou disso sem comando novo, o agente parou de fato.
  */
+/** Quanto um comando de input espera o anterior antes de seguir sozinho (ver `comAbaPronta` e `pegarVez`). */
+const FILA_INPUT_TETO_MS = 20_000;
 /** Hosts em que a janela da ponte fica aberta (sem foco), sem tamanho emulado. */
 const HOSTS_JANELA_REAL = ['https://flow.google.com/', 'https://labs.google/'];
 /** Acoes que so funcionam na aba da FRENTE: uma por vez na janela da ponte (ver `pegarVez`). */
@@ -310,9 +312,9 @@ class BridgeClient {
   private brancaDoCliente = new Map<string, number>();
 
   /**
-   * So mexe na JANELA DA PONTE (nunca numa janela do usuário).
+   * So mexe na JANELA DA PONTE (nunca numa janela do usuario).
    *
-   * O usuário quer a ponte SEMPRE minimizada, sem aparecer na tela
+   * O usuario quer a ponte SEMPRE minimizada, sem aparecer na tela
    * (30/09/2026). Minimizada, a janela vira 0x0 e o hit-test nao acha nada.
    * 1o caminho: manter minimizada e EMULAR o tamanho da tela pelo CDP
    * (Emulation.setDeviceMetricsOverride): a pagina ganha layout e o clique
@@ -335,7 +337,7 @@ class BridgeClient {
     // Enquanto espera, avisa quem mandou: a fila nao conta no prazo do comando.
     let esperando = true;
     const aviso = aguardando ? setInterval(() => { if (esperando) aguardando(); }, 5_000) : undefined;
-    await Promise.race([anterior, new Promise((r) => setTimeout(r, 90_000))]);
+    await Promise.race([anterior, new Promise((r) => setTimeout(r, FILA_INPUT_TETO_MS))]);
     esperando = false;
     if (aviso) { clearInterval(aviso); aguardando?.(); }
     return () => {
@@ -383,7 +385,7 @@ class BridgeClient {
 
       // Janela aberta mas SEM foco (28/10/2026, sessao Imersos): restaurada e
       // coberta por outras, o Chrome para de desenhar, o print trava 60 s e o clique
-      // cai no vazio. Sem o usuário olhando para ela, volta ao minimizado e segue
+      // cai no vazio. Sem o usuario olhando para ela, volta ao minimizado e segue
       // pelo caminho da emulacao, que funciona.
       if (win.state !== 'minimized' && !win.focused && !this.reMinimizar.has(tab.windowId)) {
         await chrome.windows.update(tab.windowId, { state: 'minimized' }).catch(() => {});
@@ -462,7 +464,7 @@ class BridgeClient {
   private emVoo = new Map<string, { cmd: BridgeCommand; inicio: number; cancelar: () => void }>();
   /** Ids de comando cuja resposta ja foi dada pelo "Parar tudo": a resposta tardia do trabalho e descartada. */
   private cancelados = new Set<string>();
-  /** Agentes parados pelo usuário: todo comando deles falha com MSG_PARADO ate `liberarAgentes()`. */
+  /** Agentes parados pelo usuario: todo comando deles falha com MSG_PARADO ate `liberarAgentes()`. */
   private bloqueados = new Set<string>();
   private paradoEm = 0;
   /** Agentes conectados ao hub (o proprio hub incluso), como o hub os informa. */
@@ -844,13 +846,13 @@ class BridgeClient {
   /**
    * Nome do perfil que esta extensao apresenta ao hub. `chrome.storage.local`
    * e por PERFIL do Chrome (cada instalacao tem o seu), entao basta ler um
-   * valor gravado pelo usuário no painel da extensao. Sem nada salvo, cai
+   * valor gravado pelo usuario no painel da extensao. Sem nada salvo, cai
    * em "padrao" — a instalacao existente (a pessoal) nunca precisa configurar
    * nada para continuar funcionando exatamente como hoje.
    *
    * Por que nao `chrome.identity.getProfileUserInfo`: pede uma permissao nova
    * no manifest so para isto, e devolveria o e-mail da conta Google logada no
-   * Chrome — nem sempre e o dado que o usuário quer usar como nome de
+   * Chrome — nem sempre e o dado que o usuario quer usar como nome de
    * perfil (ele pode nao estar logado, ou querer um nome mais claro que o
    * e-mail, ex.: "trabalho"). Um campo de texto no painel resolve sem
    * permissao nova e da controle total do nome a quem vai chamar por ele.
@@ -910,7 +912,7 @@ class BridgeClient {
   }
 
   /**
-   * Porta de entrada de todo comando: barra quem o usuário parou, registra o
+   * Porta de entrada de todo comando: barra quem o usuario parou, registra o
    * comando como "em voo" (icone, painel, "Parar tudo") e o corre contra a
    * promessa de cancelamento — `pararTudo()` resolve esta e o agente ja recebeu
    * o erro, mesmo que o trabalho la dentro demore a perceber que as abas sumiram.
@@ -1109,7 +1111,7 @@ class BridgeClient {
       // tinham o MESMO clientId e caiam na MESMA aba — 7 em paralelo, um
       // navegando enquanto o outro anexava arquivo. Com `aba`, o comando age
       // naquela aba e so nele: a aba "da sessao" nao muda. So vale aba que a
-      // ponte abriu para esta sessao — aba do usuário nunca entra por aqui.
+      // ponte abriu para esta sessao — aba do usuario nunca entra por aqui.
       let ws = wsDaSessao;
       let leitura = this.somenteLeitura.has(cmd.clientId);
       const abaPedida = (cmd.args as { aba?: unknown } | undefined)?.aba;
@@ -1446,7 +1448,7 @@ class BridgeClient {
   }
 
   /**
-   * O freio barrou e a saida e o usuário: ou a acao pede a confirmacao dele
+   * O freio barrou e a saida e o usuario: ou a acao pede a confirmacao dele
    * (`confirmavel`), ou e campo de senha, que so ele digita. Aviso do Windows nos dois.
    */
   private avisarSeEspera(
@@ -1568,7 +1570,7 @@ class BridgeClient {
   }
 
   /**
-   * Zeragem unica (21/10/2026, pedido do usuário): os numeros dos testes da v6 saem do
+   * Zeragem unica (21/10/2026, pedido do usuario): os numeros dos testes da v6 saem do
    * painel para ele ver so uso real daqui em diante. Roda uma vez por instalacao (flag em
    * storage.local) e usa o mesmo caminho do botao, menos o arquivo do servidor.
    */
@@ -1746,7 +1748,7 @@ class BridgeClient {
 
   /**
    * Site de sessao unica (01/11/2026): a segunda aba do WhatsApp Web derruba a do
-   * usuário. Abrir ou navegar ate ele com outra aba ja aberta e recusado,
+   * usuario. Abrir ou navegar ate ele com outra aba ja aberta e recusado,
    * apontando a aba existente.
    */
   private async recusaSessaoUnica(url: string | undefined, abaAtual: number): Promise<string | null> {
@@ -1935,7 +1937,7 @@ class BridgeClient {
       ...(comPosicao && b?.top !== undefined && { top: b.top }),
     });
     let janela: chrome.windows.Window | undefined;
-    // O usuário quer a ponte SEMPRE minimizada (30/09/2026): nasce assim, sem
+    // O usuario quer a ponte SEMPRE minimizada (30/09/2026): nasce assim, sem
     // abrir na tela nem piscar. Funciona porque `garantirJanelaDesenhada` da
     // layout a pagina por emulacao. So se o Chrome recusar nascer minimizada e
     // que cai no jeito antigo (abre com foco e devolve).
@@ -2176,7 +2178,7 @@ class BridgeClient {
         return this.executarCapacidade({ ...cmd, action: 'cap_use_current_tab' }, ws, ctx);
 
       // Incidente do PJe (11/09/2026): agente terminou tarefa que fica
-      // esperando o usuário (assinar, conferir, decidir) e chama isto ANTES
+      // esperando o usuario (assinar, conferir, decidir) e chama isto ANTES
       // de ficar 5 min sem mandar comando — senao a faxina por ociosidade
       // fecharia a aba com o cadastro pronto. Ver `entregarTabAoUsuario`.
       case 'cap_entregar_aba': {
@@ -2227,7 +2229,7 @@ class BridgeClient {
           mensagemNova = ` Abri uma aba propria nova (${nova.id}) para voce continuar.`;
         }
 
-        return `aba ${alvo} entregue ao usuário — saiu do meu controle, nenhuma faxina fecha ela `
+        return `aba ${alvo} entregue ao usuario — saiu do meu controle, nenhuma faxina fecha ela `
           + `mais. Esta ativa na janela ${windowId}.${mensagemNova}`;
       }
 
@@ -2235,7 +2237,7 @@ class BridgeClient {
       // um agente normal saberia chamar (so existe em `bridge-server/test/`).
       // Fecha QUALQUER tabId, sem checar dono, para o teste de
       // `browser_entregar_aba` conseguir limpar a aba que entregou "ao Dr.
-      // usuário" (uma aba de teste de verdade) sem deixar lixo na janela dele.
+      // usuario" (uma aba de teste de verdade) sem deixar lixo na janela dele.
       // Ver docs/obra-20260904 (obra "entregar aba", 11/09/2026).
       case 'cap_fechar_aba_admin': {
         const alvo = Number(p.tabId);
@@ -2305,7 +2307,12 @@ class BridgeClient {
       }
     };
 
-    const nesta = this.filaInput.then(executar, executar);
+    // 07/12/2026: um clique que abriu caixa de confirmacao (confirm) fica preso ate alguem responder,
+    // e segurava a fila de TODAS as abas por 20+ min. Agora o proximo espera o anterior no maximo
+    // FILA_INPUT_TETO_MS; depois segue sozinho (o preso continua esperando a resposta dele).
+    const anterior = this.filaInput;
+    const vez = Promise.race([anterior, new Promise((r) => setTimeout(r, FILA_INPUT_TETO_MS))]);
+    const nesta = vez.then(executar, executar);
     this.filaInput = nesta.catch(() => {}); // erro de um nao trava a fila dos outros
     return nesta;
   }
@@ -2414,14 +2421,14 @@ class BridgeClient {
    * workspace`, `encerrarTodos`): fecha somente as abas que a ponte abriu, como
    * sempre. E o caminho que os testes usam para limpar — se ele passasse a
    * entregar, toda aba de teste (example.com etc.) iria parar na janela do
-   * usuário.
+   * usuario.
    *
    * `opts.viaFaxina: true` (SO a faxina por ociosidade, `encerrarOciosos`): e
    * a rede de seguranca do incidente do PJe — agente parou porque TERMINOU e
-   * esta esperando o usuário (assinar, conferir, decidir), nao porque
+   * esta esperando o usuario (assinar, conferir, decidir), nao porque
    * abandonou. Cada aba propria que tiver pagina DE VERDADE (`ehPaginaReal`)
    * e ENTREGUE em vez de fechada; aba em branco ou pagina interna continua
-   * sendo fechada, porque nao ha nada para o usuário achar nela.
+   * sendo fechada, porque nao ha nada para o usuario achar nela.
    */
   private async encerrar(clientId: string, opts?: { viaFaxina?: boolean }): Promise<void> {
     this.somenteLeitura.delete(clientId);
@@ -2487,7 +2494,7 @@ class BridgeClient {
           type: 'result', id: e.cmd.id, clientId: e.cmd.clientId, ok: false, error: MSG_PARADO,
         }));
       }
-      this.registrarRecente(e.cmd, false, Date.now() - e.inicio, 'parado pelo usuário');
+      this.registrarRecente(e.cmd, false, Date.now() - e.inicio, 'parado pelo usuario');
       e.cancelar();
     }
 
@@ -2522,7 +2529,7 @@ class BridgeClient {
     };
   }
 
-  /** O usuário liberou os agentes depois de um "Parar tudo". */
+  /** O usuario liberou os agentes depois de um "Parar tudo". */
   async liberarAgentes(): Promise<number> {
     await this.carregarBloqueio();
     const n = this.bloqueados.size;
@@ -2535,7 +2542,7 @@ class BridgeClient {
   /**
    * A lista de agentes parados sobrevive ao service worker dormir e a `bridge_reload`
    * (que o proprio agente parado poderia tentar): fica em chrome.storage.local, e some
-   * em 24 h ou quando o usuário libera.
+   * em 24 h ou quando o usuario libera.
    */
   private bloqueioCarregado: Promise<void> | null = null;
   private carregarBloqueio(): Promise<void> {
