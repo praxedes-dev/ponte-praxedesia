@@ -55,7 +55,17 @@ URL em `<SEU_PROJETO_DE_TESTES>`. Aferição nunca em projeto de trabalho em and
 | subir arquivo(s) | `flow_subir {projeto, caminhos[]}` | "+" > Enviar **sem janela do Windows** (intercepta o seletor de arquivo), espera o "%" sumir, devolve `novos_ids` |
 | gerar imagem/vídeo | `flow_gerar {projeto, comando, incluir?[]}` | clique real no campo, digita, confere o texto, envia, espera o "Parar" sumir; devolve `novos` (id, largura, altura, URL) e a resposta do agente |
 | anexar imagem/personagem ao pedido | `flow_incluir {projeto, nomes[]}` | "+" da barra > busca pelo nome > clica no recurso (clicar **já inclui e fecha** o seletor) |
-| baixar em 2K | `flow_baixar {projeto, ids? \| recentes?, tamanho:"2K", pasta, nomes?[]}` | abre `/project/<p>/edit/<media-id>` direto, arma o download, "Baixar mídia" > "2K Aprimorada", renomeia |
+| baixar imagem | `flow_baixar {projeto, ids? \| recentes?, pasta, nomes?[], via?:"rota"}` | abre `/project/<p>/edit/<media-id>`, "Baixar mídia" > "2K Tamanho original"; se o Chrome não entregar, pega o link do original pela rota interna `as29s` e baixa pelo servidor |
+| baixar vídeo | `flow_baixar {projeto, videos:N, tamanho_video?:"720p"\|"360p"\|"270p"}` | abre cada vídeo no editor e escolhe "720p Aprimorada" (vídeo de 360p sai em 720p) |
+| gerar na proporção certa / já baixando | `flow_gerar {..., proporcao?:"16:9", baixar?:"2K"}` | 14 proporções (8:1, 4:1, 21:9, 16:9, 3:2, 4:3, 5:4, 1:8, 1:4, 9:16, 2:3, 3:4, 4:5, 1:1); o Flow guarda a última |
+| editar por região (Nano Banana 3) | `flow_editar {projeto, id, regiao?, acao?, texto?, cor?, baixar?}` | sem `regiao`, lista as regiões (rótulo + caixa); com `acao`: `extrair` e `remover_fundo` (**PNG transparente**), `cor` (hex), `editar` (texto), `remover` (apaga a região) |
+| saldo de créditos | `flow_saldo {conta?}` | lê pela rota interna `nzlxg` |
+
+**Editor do Nano Banana 3 (dezembro/2026, aferido numa conta Google AI Pro, 0 crédito em todas as ações):** as
+regiões já vêm no DOM como `button.segment-box[aria-label]`; selecionar por `.click()` funciona. As quatro pílulas
+são `button.mode-pill` (Editar, Extrair, Cor, Remover). Extrair e Remover plano de fundo enviam ao clicar em
+"Concluído"; Cor, Editar e Remover só empilham a mudança, e quem envia é o Enter na barra "O que você quer mudar?".
+Gerar e editar usam uma rota com token reCAPTCHA: só pela tela, de propósito.
 
 Nas aferições, `flow_subir` levou 19 s para 1 arquivo, `flow_gerar` 45 a 55 s (1024×1024) e
 `flow_baixar` 35 s para 2 imagens 2048×2048.
