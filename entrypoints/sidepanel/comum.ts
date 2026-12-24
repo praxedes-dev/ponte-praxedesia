@@ -11,6 +11,8 @@ export function cofre<T>(m: { type: string } & Record<string, unknown>): Promise
   });
 }
 
+export const conta = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : varios}`;
+
 export const texto = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Botão de duas etapas: o primeiro clique arma por 4 s, o segundo faz. Sem caixa de confirmação. */

@@ -8,7 +8,7 @@ export default defineConfig({
   modules: ['@wxt-dev/module-react'],
   manifest: {
     name: 'PraxedesIA v6',
-    version: '7.1.0',
+    version: '7.2.0',
     minimum_chrome_version: '125',
     description: 'Ponte entre os agentes locais e o Chrome real',
     action: {

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Etiqueta } from './Ponte';
 import { useDoisCliques } from './comum';
 
 export interface Periodo { chamadas: number; chars: number; tokens_texto: number; prints: number; tokens_imagem: number; tokens: number }
@@ -42,48 +43,63 @@ function Zerar() {
       setMsg(chrome.runtime.lastError || !r?.ok ? 'Não consegui zerar.' : 'Zerado. O histórico foi arquivado.');
     });
   });
-  return <div className="linha"><small role="status">{msg}</small><button type="button" className="fraco" onClick={clicar}>{armado ? 'Clique de novo para zerar' : 'Zerar contagem'}</button></div>;
+  return <div className="lado-a-lado"><small role="status">{msg}</small><button type="button" className="link" onClick={clicar}>{armado ? 'Clique de novo para zerar' : 'Zerar contagem'}</button></div>;
+}
+
+/** 88.000 vira 88 com "mil" pequeno do lado, como peso na balança. */
+function Medida({ titulo, n }: { titulo: string; n: number }) {
+  const [valor, unidade] = mil(n).split(' ');
+  return <div><small>{titulo}</small><strong>{valor}{unidade && <em>{unidade}</em>}</strong></div>;
 }
 
 export function Agentes({ painel }: { painel: Painel | null }) {
-  if (!painel) return <p className="vazio">Carregando…</p>;
+  if (!painel) return <p className="vazio">Carregando</p>;
   const s = painel.consumo.servidor;
-  const periodos: Array<[string, Periodo]> = s && !s.erro ? [['Hoje', s.hoje], ['7 dias', s.sete_dias], ['Este mês', s.mes_atual], ['Mês passado', s.mes_anterior]] : [];
+  const antes: Array<[string, Periodo]> = s && !s.erro ? [['7 dias', s.sete_dias], ['Este mês', s.mes_atual], ['Mês passado', s.mes_anterior]] : [];
+  const mexendo = (a: Painel['agentes'][number]) => Boolean(a.ultimaAcao && Date.now() - a.ultimaAcao.quando < 60_000);
   return (
     <>
-      <h3>Conectados agora</h3>
+      <h1>Agentes</h1>
       {painel.agentes.length ? (
-        <ul className="agentes">
-          {painel.agentes.map((a) => (
+        <ul className="lista">
+          {painel.agentes.map((a, i) => (
             <li key={a.clientId}>
-              <span className="ponto" data-estado={a.bloqueado ? 'parado' : a.ultimaAcao && Date.now() - a.ultimaAcao.quando < 60_000 ? 'ativo' : 'quieto'} />
-              <span><b>{a.nome}</b><small>{a.bloqueado ? 'parado por você' : a.site ? `em ${a.site}${a.modo === 'leitura' ? ', só lendo a sua aba' : ''}` : 'sem aba aberta'}</small></span>
-              {a.ultimaAcao && <small className={a.ultimaAcao.ok ? '' : 'ruim'} title={a.ultimaAcao.erro}>{nomeDaAcao(a.ultimaAcao.acao)}{a.ultimaAcao.ok ? '' : ': falhou'}, há {haQuanto(a.ultimaAcao.quando)}</small>}
+              <div className="quem">
+                <Etiqueta cor={i} quieta={a.bloqueado || !mexendo(a)} />
+                <span><b>{a.nome}</b><small>{a.bloqueado ? 'parado por você' : a.site ? `${a.site}${a.modo === 'leitura' ? ', só lendo a sua aba' : ''}` : 'sem aba aberta'}</small></span>
+              </div>
+              {a.ultimaAcao && <span className="feito" title={a.ultimaAcao.erro}><b className={a.ultimaAcao.ok ? '' : 'erro'}>{nomeDaAcao(a.ultimaAcao.acao)}{a.ultimaAcao.ok ? '' : ': falhou'}</b><small>há {haQuanto(a.ultimaAcao.quando)}</small></span>}
             </li>
           ))}
         </ul>
       ) : <p className="vazio">Nenhum agente usando o Chrome.</p>}
 
+      <h3>Hoje</h3>
+      {s && !s.erro ? (
+        <>
+          <div className="medidas"><Medida titulo="Chamadas" n={s.hoje.chamadas} /><Medida titulo="Tokens" n={s.hoje.tokens} /></div>
+          <ul className="lista curta">{antes.map(([n, p]) => <li key={n}><span>{n}</span><small>{mil(p.chamadas)} chamadas</small><b>{mil(p.tokens)}</b></li>)}</ul>
+          <small>Tokens: estimativa do que a ponte respondeu, não o gasto total do modelo.</small>
+        </>
+      ) : <p className="vazio">{s?.erro ? `Não consegui ler a medição: ${s.erro}` : 'Sem resposta do servidor da ponte.'}</p>}
+
       <h3>Últimas ações</h3>
       {painel.recentes.length ? (
-        <ul className="acoes-recentes">
+        <ul className="lista curta">
           {painel.recentes.map((r, i) => (
-            <li key={`${r.quando}-${i}`} title={r.erro} className={r.ok ? '' : 'ruim'}>
-              <span>{nomeDaAcao(r.acao)}{r.ok ? '' : ': falhou'}</span><small>{r.site ?? r.agente ?? ''}</small><time>{haQuanto(r.quando)}</time>
+            <li key={`${r.quando}-${i}`} title={r.erro}>
+              <span className={r.ok ? '' : 'erro'}>{nomeDaAcao(r.acao)}{r.ok ? '' : ': falhou'}</span><small>{r.site ?? r.agente ?? ''}</small><time>{haQuanto(r.quando)}</time>
             </li>
           ))}
         </ul>
       ) : <p className="vazio">Nada ainda.</p>}
 
-      <h3>Quanto a ponte devolveu aos agentes</h3>
-      {periodos.length ? (
-        <table>
-          <thead><tr><th>Período</th><th>Chamadas</th><th>Prints</th><th>Tokens</th></tr></thead>
-          <tbody>{periodos.map(([n, p]) => <tr key={n}><td>{n}</td><td>{mil(p.chamadas)}</td><td>{mil(p.prints)}</td><td>{mil(p.tokens)}</td></tr>)}</tbody>
-        </table>
-      ) : <p className="vazio">{s?.erro ? `Não consegui ler a medição: ${s.erro}` : 'Sem resposta do servidor da ponte.'}</p>}
-      <small>Estimativa do que a ponte respondeu, não o gasto total do modelo.</small>
-      {painel.consumo.sites.length > 0 && <p className="sites"><b>Sites que mais pesam em 7 dias:</b> {painel.consumo.sites.map((x) => `${x.site} (${mil(x.tokens)})`).join(', ')}</p>}
+      {painel.consumo.sites.length > 0 && (
+        <>
+          <h3>Sites que mais pesam em 7 dias</h3>
+          <ul className="lista curta">{painel.consumo.sites.map((x) => <li key={x.site}><span>{x.site}</span><b>{mil(x.tokens)}</b></li>)}</ul>
+        </>
+      )}
       <Zerar />
     </>
   );

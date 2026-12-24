@@ -5,9 +5,8 @@
  *
  * Leve de proposito: so troca o que mudou. O badge so e reescrito quando o numero
  * muda; o icone so quando muda entre "rodando" e "ocioso" — nada de redesenhar a
- * cada comando. Os dois conjuntos (16 e 32 px) sao PNGs prontos da marca F, laranja
- * e cinza, gerados a partir de public/logo/F-16.svg, F-32.svg e F-cinza-*.svg. Sao
- * lidos uma vez e ficam em cache.
+ * cada comando. Os dois conjuntos (16 e 32 px) sao PNGs prontos da marca, laranja e cinza,
+ * feitos por scripts/icones.mjs. Sao lidos uma vez e ficam em cache.
  */
 
 export type Estilo = 'ocioso' | 'rodando';

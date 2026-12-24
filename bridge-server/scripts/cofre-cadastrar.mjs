@@ -4,7 +4,8 @@
  * historico) e vao direto para a extensao. So cria: nao le, nao troca e nao apaga login que ja existe.
  *
  *   node scripts/cofre-cadastrar.mjs --nome GitHub --site github.com --usuario-de u.txt --senha-de s.txt --2fa-de t.txt
- *   [--perfil trabalho] [--sem-auto] [--so-meu]     --sem-auto: nao entra sozinho; --so-meu: agente nao usa
+ *   [--perfil trabalho] [--sem-auto] [--so-meu] [--so-codigo]
+ *   --sem-auto: nao entra sozinho; --so-meu: agente nao usa; --so-codigo: so o 2 fatores, a entrada e com o dono
  */
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -24,7 +25,7 @@ try {
   await link.start();
   for (const fim = Date.now() + 70_000; !(await link.estado()).extensaoConectada && Date.now() < fim;) await new Promise((r) => setTimeout(r, 1000));
   const r = await link.send('cap_cofre_cadastrar_admin', {
-    params: { nome, sites, usuario: deArquivo('usuario-de'), senha: deArquivo('senha-de'), totp: deArquivo('2fa-de'), auto: !tem('sem-auto'), agente: !tem('so-meu') },
+    params: { nome, sites, usuario: deArquivo('usuario-de'), senha: deArquivo('senha-de'), totp: deArquivo('2fa-de'), auto: !tem('sem-auto'), agente: !tem('so-meu'), soCodigo: tem('so-codigo') },
   }, 20_000);
   console.log(`guardado: ${r.nome} (${r.sites.join(', ')})${r.temSenha ? ', senha' : ''}${r.temCodigo ? ', 2 fatores' : ''}`);
 } catch (err) { console.error(`nao guardei: ${err.message}`); process.exitCode = 1; } finally { await link.parar(); }

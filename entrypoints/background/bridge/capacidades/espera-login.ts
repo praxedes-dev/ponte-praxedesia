@@ -41,10 +41,12 @@ export function oQueATelaPede(s: SondaDeLogin | undefined): 'senha' | 'codigo' |
   return s.visiveis === 0 && s.codigo ? 'codigo' : null;
 }
 
-export function textoDoLogin(pede: 'senha' | 'codigo', logins: Array<{ nome: string }>): string {
+export function textoDoLogin(pede: 'senha' | 'codigo', todos: Array<{ nome: string; soCodigo?: boolean }>): string {
+  const logins = pede === 'senha' ? todos.filter((l) => !l.soCodigo) : todos;
   const oque = pede === 'senha' ? 'LOGIN' : 'CODIGO DE 2 FATORES';
   if (logins.length === 1) return `a pagina pede ${oque} e o cofre tem "${logins[0].nome}" para este site: chame browser_entrar {}.`;
   if (logins.length) return `a pagina pede ${oque} e o cofre tem mais de um login: chame browser_entrar {login:"<nome>"}. Opcoes: ${logins.map((l) => `"${l.nome}"`).join(', ')}.`;
+  if (todos.length) return `a pagina pede LOGIN e aqui quem entra e o usuario (certificado ou senha dele): o cofre guarda so o codigo de 2 fatores de "${todos[0].nome}". Peca no chat para ele entrar; quando a tela do codigo aparecer, a ponte poe o codigo sozinha.`;
   return `a pagina pede ${oque} e nao ha login deste site no cofre. Nao tente digitar: diga ao usuario no chat (ele entra, ou cadastra no painel da extensao, aba Senhas) e siga com o que nao depende disto.`;
 }
 
@@ -80,6 +82,7 @@ async function depois(ctx: ContextoCapacidade, r: Resultado): Promise<Resultado>
     jaDito.set(ctx.tabId, { url, quando: Date.now() });
     const logins = (await loginsDoSite(url)).filter((l) => l.agente);
     if (!logins.length) void avisarEspera(ctx.tabId, pede === 'senha' ? 'página de login sem senha no cofre' : 'código de 2 fatores');
+    else if (pede === 'senha' && logins.every((l) => l.soCodigo)) void avisarEspera(ctx.tabId, 'entre com o certificado ou a senha');
     return anotarLogin(ctx.acao, r, textoDoLogin(pede, logins));
   } catch {
     return r; // Aba navegando ou sem CDP: sem aviso, e o comando segue como estava.

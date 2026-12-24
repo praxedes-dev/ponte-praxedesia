@@ -136,7 +136,7 @@ export async function avisarEspera(tabId: number, motivo: string, siteAlvo?: str
         type: 'basic',
         title: 'PraxedesIA v6',
         message: mensagem,
-        iconUrl: chrome.runtime.getURL('icon-t-128.png'),
+        iconUrl: chrome.runtime.getURL('icon-128.png'),
         priority: 2,
       }, () => {
         const e = chrome.runtime.lastError;
