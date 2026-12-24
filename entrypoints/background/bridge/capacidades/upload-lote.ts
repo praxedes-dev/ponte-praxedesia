@@ -249,12 +249,15 @@ export async function executarUploadLote(
       }
       await anexarNoInput(tabId, seletorInput, caminhos);
       await esperar(300);
+      // Laco puro: o Prototype.js do PJe troca Array.prototype.map por um que quebra em FileList. E a releitura
+      // nunca vira erro: o arquivo JA foi entregue, e dizer que falhou fazia o agente anexar duas vezes.
       const noInput = await executarJs(tabId, `
         (function(){
-          var inp = document.querySelector(${JSON.stringify(seletorInput)});
-          return inp && inp.files ? Array.prototype.map.call(inp.files, function(f){ return f.name; }) : [];
+          var inp = document.querySelector(${JSON.stringify(seletorInput)}), nomes = [];
+          if (inp && inp.files) for (var i = 0; i < inp.files.length; i++) nomes[nomes.length] = inp.files[i].name;
+          return nomes;
         })()
-      `);
+      `).catch(() => []);
       const nomesNoInput = Array.isArray(noInput) ? noInput.map((n) => String(n)) : [];
       const porque = opcoes.conferirLista === false
         ? 'conferir_lista: false (site que nao e o PJe)'

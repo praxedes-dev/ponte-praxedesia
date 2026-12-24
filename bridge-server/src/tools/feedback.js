@@ -81,14 +81,17 @@ function formatarResumo(todos, filtro = {}) {
       .join(', ');
     linhas.push(`${tool}: ${registros.length} relato(s) — ${resumoHosts}`);
 
-    // So os 5 mais recentes por tool: agrupar e para virar pauta, nao para
-    // repetir o arquivo inteiro na resposta e comer a janela do agente.
-    for (const r of registros.slice(-5)) {
+    // Sem filtro e pauta: os ultimos relatos DIFERENTES de cada tool. Com filtro de tool, abre mais.
+    const vistos = new Map();
+    for (const r of [...registros].reverse()) {
+      const resumo = String((r.origem === 'automatica' ? r.mensagem : `esperava "${r.o_que_eu_esperava}", veio "${r.o_que_veio}"`) ?? '').replace(/\s+/g, ' ');
+      const chave = resumo.slice(0, 60);
+      if (vistos.has(chave)) vistos.get(chave).n += 1;
+      else vistos.set(chave, { n: 1, r, resumo });
+    }
+    for (const { n, r, resumo } of [...vistos.values()].slice(0, filtro.tool ? 20 : 2)) {
       const marca = r.origem === 'automatica' ? '[automatico]' : `[${r.tipo}]`;
-      const resumo = r.origem === 'automatica'
-        ? r.mensagem
-        : `esperava "${r.o_que_eu_esperava}", veio "${r.o_que_veio}"`;
-      linhas.push(`  ${marca} ${r.hora || ''} ${r.hostname || ''} — ${String(resumo ?? '').slice(0, 160)}`);
+      linhas.push(`  ${marca} ${String(r.hora || '').slice(0, 16)} ${r.hostname || ''}${n > 1 ? ` (${n}x)` : ''} — ${resumo.slice(0, filtro.tool ? 400 : 110)}`);
     }
   }
 
@@ -98,14 +101,7 @@ function formatarResumo(todos, filtro = {}) {
 export const TOOLS = [
   {
     name: 'bridge_feedback',
-    description:
-      'Registra um relato SEU sobre uma tool da ponte — erro, resposta que mentiu ("ok" mas nao fez), '
-      + 'algo que faltou, ou algo confuso. NAO e para reclamar do site que voce esta operando: e sobre a '
-      + 'PROPRIA PONTE (extensao/MCP). Cada campo precisa do dado concreto, nao um resumo — relato vago '
-      + '(campo vazio, generico como "nao funcionou", ou o_que_veio igual a o_que_eu_esperava) e RECUSADO, '
-      + 'com a lista do que falta para tentar de novo. A ponte preenche sozinha URL, hostname, aba, agente, '
-      + 'hora e versao do build — voce so escreve o julgamento. Use bridge_feedback_ler para ver o que ja '
-      + 'foi relatado antes de comecar um lote de obras ou uma sessao longa no mesmo tipo de tarefa.',
+    description: 'Registra um defeito da PROPRIA PONTE (nao do site): erro, resposta "ok" que nao fez, falta ou confusao. Dado concreto em cada campo; relato vago e recusado. URL, aba, agente, hora e versao entram sozinhos.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -152,13 +148,7 @@ export const TOOLS = [
   },
   {
     name: 'bridge_feedback_ler',
-    description:
-      'Le os relatos de bridge_feedback, agrupados por tool e por hostname — para virar pauta '
-      + '("browser_upload_file: 7 relatos, 5 em pje.jus.br"), nao um deposito que ninguem le. Antes de '
-      + 'agrupar, drena a captura AUTOMATICA que a propria ponte grava quando uma tool devolve erro que '
-      + 'nao e nem timeout de rede nem o freio funcionando como desenhado. Chame sem filtro para ver tudo, '
-      + 'ou com `tool`/`hostname` para focar. Leia isto como primeiro passo de qualquer rodada de obras '
-      + 'nesta ponte, do mesmo jeito que se le um HANDOFF-*.md antes de comecar.',
+    description: 'Le os relatos de defeito da ponte (manuais e automaticos), agrupados por tool e site. Use antes de consertar a ponte.',
     inputSchema: {
       type: 'object',
       properties: {

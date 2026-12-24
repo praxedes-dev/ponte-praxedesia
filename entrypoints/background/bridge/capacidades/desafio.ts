@@ -1,179 +1,175 @@
 import { debuggerManager as dm } from '../../debugger-manager';
+import { cdpClick } from '../../execution-engine/cdp-tools';
 import { avisarEspera } from '../../painel/avisos';
 import type { ContextoCapacidade, ModuloCapacidades, Resultado } from './registro';
 
 /**
- * Obra 09 — reconhecer pagina de desafio (Cloudflare/captcha) e falhar alto.
- * docs/obra-20260904/09-detector-de-desafio.md
+ * Pagina de verificacao ("nao sou robo") no caminho do agente. Este Chrome e o do dono, logado, numa tarefa que
+ * ele pediu; a ponte faz o que ele faria antes de desistir (pedido dele, 24/12/2026):
+ *   1. espera a verificacao que passa sozinha (Cloudflare e parecidas), ate 15 s;
+ *   2. clica UMA vez na caixinha, se houver, e espera de novo;
+ *   3. sobrou desafio de imagem: devolve ao agente, que olha e tenta com clique normal, no maximo 3 vezes;
+ *   4. dai em diante, o agente mostra a tela ao dono no chat.
+ * Nada sai para servico de fora. Bloqueio de verdade ("access denied") nao tem o que resolver: para na hora.
  *
- * Sem capacidade nova: so o gancho `depois`, para `navigate`, `read_page` e
- * `extract` bem-sucedidos. Duas classes de pagina, tratadas diferente:
- *
- * - `interstitial`: a pagina INTEIRA e o desafio (Cloudflare "Verificacao
- *   automatica em andamento", "checking your browser", "Just a moment...",
- *   ou a frase do eSAJ "suspeita de acesso via robo"). O agente que ler isto
- *   como se fosse o conteudo pedido tira conclusao errada (o mesmo padrao do
- *   bug do `extract` que devolvia a cauda — ESTADO, 03/09). Aqui a resposta
- *   vira erro: `{ ok: false }`.
- * - `widget`: pagina NORMAL com um campo de captcha no proprio formulario
- *   (caso TJ-SP/eSAJ). Bloquear isto quebraria a UNICA rota que funciona no
- *   TJ-SP (skill juris-tribunais: "preencher por JS faz o recaptcha barrar").
- *   Aqui a pagina segue `ok: true`, so com um aviso anexado.
+ * Duas classes: `pagina` = a pagina INTEIRA e a verificacao (vira erro, senao o agente toma aquilo pelo conteudo);
+ * `campo` = formulario normal com captcha dentro (TJ-SP, custas): segue ok, com aviso.
  */
-
-interface DeteccaoDesafio {
-  titulo: string;
+interface Deteccao {
   url: string;
-  interstitial: string[];
-  widget: string[];
-  elementos: number;
+  pagina: string | null;
+  bloqueio: string | null;
+  campo: boolean;
+  /** Ponto da caixinha, em pixels CSS da janela. */
+  caixa: { x: number; y: number } | null;
+  imagem: boolean;
 }
 
-const ACOES_MONITORADAS = new Set(['navigate', 'read_page', 'extract']);
+const ACOES_MONITORADAS = new Set(['navigate', 'open_tab', 'read_page', 'extract', 'click', 'cap_click_xy']);
+const ESPERA_SOZINHO_MS = 15_000;
+const ESPERA_DEPOIS_DO_CLIQUE_MS = 6_000;
+const MAX_TENTATIVAS = 3;
 
-/**
- * Roda DENTRO da pagina via `Runtime.evaluate`. Escrita como string (nao como
- * function.toString() capturada no escopo da extensao) porque e exatamente
- * isso que `Runtime.evaluate` espera como `expression` — o mesmo padrao de
- * `cdp-tools.ts:95-99` (`(${probeFunc}).call(...)`).
- *
- * Sem `document.body.innerText` inteiro: limitado aos primeiros 4000
- * caracteres (o desafio, quando existe, fica no topo da pagina — regra do
- * briefing, "O que NAO fazer").
- */
-const FUNC_DETECCAO = `
+/** Roda DENTRO da pagina, como texto. */
+export const FUNC_DETECCAO = `
   function () {
-    var body = document.body;
-    if (!body) {
-      return { titulo: document.title || '', url: location.href, interstitial: [], widget: [], elementos: 0 };
-    }
-    var titulo = document.title || '';
-    var elementos = body.querySelectorAll('*').length;
-    var texto = (body.innerText || '').slice(0, 4000);
+    var b = document.body, titulo = (document.title || '').trim();
+    var vazio = { url: location.href, pagina: null, bloqueio: null, campo: false, caixa: null, imagem: false };
+    if (!b) return vazio;
+    var texto = (b.innerText || '').replace(/\\s+/g, ' ').slice(0, 4000);
+    var curta = b.querySelectorAll('*').length < 400 && texto.length < 1500;
+    var tem = function (s) { return !!document.querySelector(s); };
+    var preenchido = function (n) { return [].slice.call(document.querySelectorAll('[name="' + n + '"]')).some(function (e) { return (e.value || '').length > 0; }); };
+    var passou = { turnstile: preenchido('cf-turnstile-response'), recaptcha: preenchido('g-recaptcha-response'), hcaptcha: preenchido('h-captcha-response') };
 
-    var interstitial = [];
-    if (/just a moment|um momento|attention required|verifica[cç][aã]o autom[aá]tica|checking your browser|please wait/i.test(titulo)) {
-      interstitial.push('titulo:' + titulo);
-    }
-    var marcaCloudflare = body.querySelector(
-      '#challenge-running, #challenge-form, #challenge-stage, .cf-browser-verification, #cf-chl-widget, iframe[src*="challenges.cloudflare.com"]'
-    );
-    if (marcaCloudflare && elementos < 60) {
-      interstitial.push('marca-cloudflare(elementos=' + elementos + ')');
-    }
-    var frases = ['Verificação automática em andamento', 'Verifying you are human', 'suspeita de acesso via robô'];
-    for (var i = 0; i < frases.length; i++) {
-      if (texto.indexOf(frases[i]) !== -1) interstitial.push('frase:' + frases[i]);
-    }
+    var molduras = [].slice.call(document.querySelectorAll('iframe')).map(function (f) {
+      var src = f.src || '', r = f.getBoundingClientRect();
+      var tipo = /challenges\\.cloudflare\\.com/.test(src) ? 'turnstile'
+        : /recaptcha\\/(api2|enterprise)\\/anchor/.test(src) ? 'recaptcha'
+        : /recaptcha\\/(api2|enterprise)\\/bframe/.test(src) ? 'recaptcha-imagem'
+        : /hcaptcha\\.com/.test(src) ? (/frame=challenge/.test(src) ? 'hcaptcha-imagem' : 'hcaptcha') : null;
+      var vis = f.checkVisibility ? f.checkVisibility({ visibilityProperty: true, opacityProperty: true }) : r.width > 0;
+      return { tipo: tipo, src: src, r: r, vis: vis && r.width > 30 && r.height > 30 && r.bottom > 0 && r.right > 0 };
+    }).filter(function (m) { return m.tipo && m.vis && m.src.indexOf('size=invisible') < 0; });
+    var imagem = molduras.some(function (m) { return /imagem$/.test(m.tipo) && m.r.width > 150 && m.r.height > 150; });
+    var caixa = null;
+    if (!imagem) molduras.forEach(function (m) {
+      if (caixa || /imagem$/.test(m.tipo) || passou[m.tipo]) return;
+      if (m.r.width < 200 || m.r.width > 420 || m.r.height < 50 || m.r.height > 110) return;
+      if (m.r.left < 0 || m.r.top < 0 || m.r.right > innerWidth || m.r.bottom > innerHeight) return;
+      caixa = { x: Math.round(m.r.left + 28), y: Math.round(m.r.top + m.r.height / 2) };
+    });
 
-    var widget = [];
-    if (interstitial.length === 0) {
-      // So conta captcha que a pessoa ve e resolve. reCAPTCHA invisivel (Flow,
-      // 28/10/2026: selo escondido, iframe size=invisible) nao pede nada a ninguem.
-      var candidatos = body.querySelectorAll('.g-recaptcha, iframe[src*="recaptcha"], .h-captcha, iframe[src*="hcaptcha"], .cf-turnstile');
-      for (var k = 0; k < candidatos.length; k++) {
-        var c = candidatos[k];
-        var src = c.getAttribute('src') || '';
-        if (src.indexOf('size=invisible') !== -1 || c.getAttribute('data-size') === 'invisible') continue;
-        if (c.closest('.grecaptcha-badge')) continue;
-        var r = c.getBoundingClientRect();
-        var vis = c.checkVisibility ? c.checkVisibility({ visibilityProperty: true, opacityProperty: true }) : r.width > 0;
-        if (!vis || r.width < 30 || r.height < 30) continue;
-        widget.push('widget-de-captcha-no-formulario');
-        break;
-      }
+    var bloqueio = null;
+    if (curta) {
+      if (tem('#cf-error-details, .cf-error-code') && /blocked|access denied|error 10(0\\d|1\\d|20)/i.test(texto)) bloqueio = 'Cloudflare';
+      else if (/^access denied$/i.test(titulo) || /you don.t have permission to access .* on this server/i.test(texto)) bloqueio = 'Akamai';
+      else if (/request unsuccessful\\. incapsula|the requested url was rejected/i.test(texto)) bloqueio = 'Imperva/F5';
     }
-
-    return { titulo: titulo, url: location.href, interstitial: interstitial, widget: widget, elementos: elementos };
+    var pagina = null;
+    if (!bloqueio) {
+      if (/^(just a moment|um momento|attention required|verifica[cç][aã]o autom[aá]tica|checking your browser)/i.test(titulo)) pagina = 'titulo "' + titulo.slice(0, 60) + '"';
+      else if (tem('#challenge-running, #challenge-form, #challenge-stage, .cf-browser-verification, #cf-chl-widget') && b.querySelectorAll('*').length < 60) pagina = 'verificacao da Cloudflare';
+      else if (/Verificação automática em andamento|Verifying you are human|suspeita de acesso via robô/i.test(texto)) pagina = 'aviso de verificacao no texto';
+      else if (curta && tem('iframe[src*="captcha-delivery.com"], #px-captcha, #sec-if-cpt-container, #captcha-container')) pagina = 'verificacao de acesso';
+      else if (curta && molduras.length && texto.length < 400) pagina = 'a pagina so tem o captcha';
+    }
+    // O lugar do captcha conta mesmo antes de a caixinha carregar (script lento).
+    var lugar = [['.g-recaptcha', 'recaptcha'], ['.h-captcha', 'hcaptcha'], ['.cf-turnstile', 'turnstile']].some(function (p) {
+      return !passou[p[1]] && [].slice.call(document.querySelectorAll(p[0])).some(function (e) { return e.getAttribute('data-size') !== 'invisible' && (!e.checkVisibility || e.checkVisibility()); });
+    });
+    var campo = !pagina && !bloqueio && (lugar || molduras.some(function (m) { return !/imagem$/.test(m.tipo) && !passou[m.tipo]; }));
+    return { url: location.href, pagina: pagina, bloqueio: bloqueio, campo: campo || (!pagina && imagem), caixa: caixa, imagem: imagem };
   }
 `;
 
-/**
- * Lanca (nao engole) se `Runtime.evaluate` nao devolver um `result.value`
- * usavel — inclusive quando o proprio script de deteccao deu excecao. Um
- * `?? valorPadrao` aqui devolveria "sem desafio" toda vez que a deteccao
- * falhasse, exatamente o padrao de defeito que este projeto ja pagou seis
- * vezes hoje (`.catch(() => null)` escondendo uma defesa que nunca rodou).
- * Quem chama decide o que fazer com o erro; ver comentario em `depois()`.
- */
-async function detectar(tabId: number): Promise<DeteccaoDesafio> {
-  const res = await dm.send<{
-    result: { value?: DeteccaoDesafio };
-    exceptionDetails?: { text: string; exception?: { description?: string } };
-  }>(tabId, 'Runtime.evaluate', {
-    expression: `(${FUNC_DETECCAO})()`,
-    returnByValue: true,
-    // Sem replMode: quebra a serializacao (capabilities.ts:32 / js.ts:144).
-  });
+async function detectar(tabId: number): Promise<Deteccao | null> {
+  // Com teto: arquivo grande sendo capturado (Fetch.getResponseBody) prende todo comando da aba, e o clique ja aconteceu.
+  const res = await Promise.race([
+    dm.send<{ result?: { value?: Deteccao }; exceptionDetails?: { text: string } }>(
+      tabId, 'Runtime.evaluate', { expression: `(${FUNC_DETECCAO})()`, returnByValue: true },
+    ),
+    dormir(3_000).then(() => null),
+  ]);
+  if (res?.exceptionDetails) throw new Error(`[desafio] deteccao falhou na pagina: ${res.exceptionDetails.text}`);
+  return res?.result?.value ?? null;
+}
 
-  if (res?.exceptionDetails) {
-    const detalhe = res.exceptionDetails.exception?.description ?? res.exceptionDetails.text;
-    throw new Error(`[desafio] deteccao falhou ao rodar na pagina: ${detalhe}`);
+const dormir = (ms: number) => new Promise<void>((r) => { setTimeout(r, ms); });
+
+/** Le a tela ate o desafio sair ou o prazo acabar. `null` no meio = navegando, que e bom sinal. */
+async function esperarSair(tabId: number, prazoMs: number, saiu: (d: Deteccao) => boolean): Promise<Deteccao | null> {
+  let d: Deteccao | null = null;
+  for (const fim = Date.now() + prazoMs; Date.now() < fim;) {
+    await dormir(700);
+    d = await detectar(tabId).catch(() => null);
+    if (d && saiu(d)) return d;
   }
-  if (!res?.result?.value) {
-    throw new Error('[desafio] deteccao nao devolveu valor utilizavel (Runtime.evaluate sem result.value)');
-  }
-  return res.result.value;
+  return d;
 }
 
-function mensagemDeInterstitial(url: string, marcas: string[]): string {
-  return `[desafio] a pagina em ${url || '(sem url)'} e um desafio (${marcas.join('; ')}), nao o conteudo pedido. `
-    + 'Nao insista nem repita: avise o usuario (ele pode resolver na janela da ponte) ou espere alguns '
-    + 'minutos. Se for SCON/eSAJ, uma abertura por vez.';
+/** Quantas vezes seguidas o agente bateu nesta verificacao, por aba e host. Zera quando a pagina passa. */
+const tentativas = new Map<number, { host: string; n: number }>();
+/** Caixinha ja clicada nesta URL: um clique so, para nao virar insistencia. */
+const caixaClicada = new Map<number, string>();
+try { chrome.tabs.onRemoved.addListener((id) => { tentativas.delete(id); caixaClicada.delete(id); }); } catch { /* teste */ }
+
+const hostDe = (url: string) => { try { return new URL(url).host; } catch { return url; } };
+
+export function instrucaoDoDesafio(n: number, imagem: boolean): string {
+  if (n > MAX_TENTATIVAS) return `Ja foram ${MAX_TENTATIVAS} tentativas: pare, mostre o browser_screenshot ao usuario no chat e espere ele resolver.`;
+  return imagem
+    ? `Olhe o desafio com browser_screenshot e resolva com browser_click {x,y} (tentativa ${n} de ${MAX_TENTATIVAS}); depois releia a pagina. Se nao passar, mostre o print ao usuario no chat.`
+    : `Ja esperei e cliquei na caixinha quando havia uma. Releia em alguns segundos (tentativa ${n} de ${MAX_TENTATIVAS}); se continuar, mostre o browser_screenshot ao usuario no chat.`;
 }
 
-function mensagemDeAviso(marcas: string[]): string {
-  return `esta pagina tem um captcha (${marcas.join('; ')}) no formulario: digite de verdade (browser_type `
-    + 'modo teclado) e clique com mouse real - preencher por JS faz o captcha barrar';
-}
-
-/**
- * So atua em `r.ok === true` (regra do briefing, "O que NAO fazer" — rodar
- * com `r.ok === false` mascararia um erro genuino, como `[aba trocou]`, por
- * cima de um `[desafio]` fabricado).
- *
- * Se `detectar()` lancar (Runtime.evaluate falhou de verdade, nao "pagina sem
- * desafio"), a excecao SOBE sem catch local: quem a recebe e
- * `bridge/index.ts:503-509` (`responder()`), que ja envolve todo gancho
- * "depois" num try/catch e mantem o `r` original se o gancho falhar, com
- * `console.warn`. Isto e comportamento do FRAMEWORK (obra 01), nao decisao
- * deste modulo — nao adiciono um catch redundante aqui que faria a mesma
- * coisa em silencio, sem log. Ver nota no relatorio da obra 09 sobre a
- * consequencia disto: uma falha de deteccao passa batido para o AGENTE (so
- * aparece no console da extensao), o resultado original (que ja era `ok:
- * true`) segue para ele sem o aviso/erro que esta obra adiciona.
- */
 async function depois(ctx: ContextoCapacidade, r: Resultado): Promise<Resultado> {
-  if (!r.ok) return r;
-  if (!ACOES_MONITORADAS.has(ctx.acao)) return r;
+  if (!r.ok || !ACOES_MONITORADAS.has(ctx.acao)) return r;
+  let d = await detectar(ctx.tabId);
+  if (!d) return r;
 
-  const deteccao = await detectar(ctx.tabId);
+  const clicarNaCaixa = async (): Promise<boolean> => {
+    if (!d?.caixa || ctx.emSomenteLeitura || caixaClicada.get(ctx.tabId) === d.url) return false;
+    caixaClicada.set(ctx.tabId, d.url);
+    await cdpClick(ctx.tabId, d.caixa.x, d.caixa.y);
+    return true;
+  };
 
-  if (deteccao.interstitial.length > 0) {
-    void avisarEspera(ctx.tabId, 'captcha para resolver');
-    return { ok: false, error: mensagemDeInterstitial(deteccao.url, deteccao.interstitial) };
+  if (d.pagina) {
+    // Ja esperei o tempo todo nesta verificacao: nas proximas chamadas, so uma conferida.
+    const repetida = tentativas.get(ctx.tabId)?.host === hostDe(d.url);
+    d = await esperarSair(ctx.tabId, d.caixa || repetida ? 3_000 : ESPERA_SOZINHO_MS, (x) => !x.pagina || Boolean(x.caixa)) ?? d;
+    if (d.pagina && await clicarNaCaixa()) d = await esperarSair(ctx.tabId, ESPERA_DEPOIS_DO_CLIQUE_MS, (x) => !x.pagina) ?? d;
+    if (!d.pagina && !d.bloqueio) {
+      tentativas.delete(ctx.tabId);
+      // O que a acao leu era a verificacao, nao a pagina: quem leu precisa ler de novo.
+      return ctx.acao === 'read_page' || ctx.acao === 'extract'
+        ? { ok: false, error: '[desafio] a pagina estava numa verificacao de acesso, que ja passou. Repita a leitura agora.' }
+        : r;
+    }
   }
-
-  if (deteccao.widget.length === 0) return r;
-  void avisarEspera(ctx.tabId, 'captcha no formulário para resolver');
-
-  const aviso = mensagemDeAviso(deteccao.widget);
-
-  if (ctx.acao === 'read_page') {
-    const base = (r.data && typeof r.data === 'object') ? (r.data as Record<string, unknown>) : {};
-    return { ...r, data: { ...base, aviso } };
+  if (d.bloqueio) {
+    return { ok: false, error: `[desafio] o site ${hostDe(d.url)} BLOQUEOU o acesso (${d.bloqueio}). Nao ha o que resolver e insistir piora: siga por outra fonte ou avise o usuario no chat.` };
   }
-  if (ctx.acao === 'extract') {
-    const texto = typeof r.data === 'string' ? r.data : '';
-    return { ...r, data: `[aviso] ${aviso}\n${texto}` };
+  if (d.pagina) {
+    const host = hostDe(d.url);
+    const antes = tentativas.get(ctx.tabId);
+    const n = antes?.host === host ? antes.n + 1 : 1;
+    tentativas.set(ctx.tabId, { host, n });
+    if (n > MAX_TENTATIVAS) void avisarEspera(ctx.tabId, 'captcha para resolver');
+    return { ok: false, error: `[desafio] ${d.url} esta numa verificacao de acesso (${d.pagina}), isto NAO e o conteudo pedido. ${instrucaoDoDesafio(n, d.imagem)} Tribunal (SCON, eSAJ): uma abertura por vez.` };
   }
-  // navigate: o motor devolve `{ success: true }` sem `data`
-  // (execution-engine/index.ts:200-205) — nao ha nada para preservar.
-  return { ...r, data: { aviso } };
+  tentativas.delete(ctx.tabId);
+  if (!d.campo) return r;
+
+  const aviso = d.imagem
+    ? `esta pagina abriu um desafio de imagem do captcha. ${instrucaoDoDesafio(1, true)}`
+    : 'este formulario tem captcha: preencha de verdade (browser_type modo teclado) e, por ultimo, clique na caixinha '
+      + `"nao sou robo"${d.caixa ? ` com browser_click {x:${d.caixa.x}, y:${d.caixa.y}}` : ''}. Preencher por JS faz o captcha barrar.`;
+  if (ctx.acao === 'extract') return { ...r, data: `[aviso] ${aviso}\n${typeof r.data === 'string' ? r.data : ''}` };
+  const base = r.data && typeof r.data === 'object' && !Array.isArray(r.data) ? (r.data as Record<string, unknown>) : {};
+  if (ctx.acao === 'read_page' || ctx.acao === 'navigate' || ctx.acao === 'open_tab' || r.data === undefined || Object.keys(base).length) return { ...r, data: { ...base, aviso } };
+  return r;
 }
 
-export const modulo: ModuloCapacidades = {
-  nome: 'desafio',
-  capacidades: [],
-  ganchos: { depois },
-};
+export const modulo: ModuloCapacidades = { nome: 'desafio', capacidades: [], ganchos: { depois } };

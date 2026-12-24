@@ -1,5 +1,6 @@
 import { lerMolduras } from './molduras';
 import { safeExecuteScript } from './safe-scripting';
+import { lerTexto, type TextoLido } from './texto-da-pagina';
 import { aguardarEstavel } from './espera-estavel';
 import { esperarCondicao } from './espera-condicao';
 import { observarRede } from './rede-observada';
@@ -35,35 +36,9 @@ interface ExecutionResult {
 }
 
 /**
- * Sonda de texto que roda DENTRO da pagina (mundo isolado da extensao, via
- * `chrome.scripting` — o DOM e o mesmo da pagina, so as variaveis JS nao).
- * Tem de ser autossuficiente: `executeScript` serializa a funcao e perde o
- * escopo do modulo.
- *
- * `incluirOculto: false` (padrao de sempre) le `innerText`, que so traz o que
- * esta RENDERIZADO: texto em `display:none`, `<template>` nao instanciado,
- * aba de acordeao fechada ficam de fora. `true` le `textContent`, que traz o
- * texto do DOM inteiro, visivel ou nao — inclusive o de `<script>`/`<style>`,
- * entao um texto que so existe no codigo da pagina tambem "aparece". Shadow
- * root NAO entra em nenhum dos dois (textContent do body nao desce nele) — o
- * motor nunca olhou shadow root aqui, e isto continua igual.
- *
- * `url` sai de `location.href`, que inclui o hash — e o que o clique com
- * `esperar_url` precisa numa SPA de roteamento por `#/rota`.
- */
-function sondaDeTexto(t: string, caseSensitive: boolean, incluirOculto: boolean): { achou: boolean; url: string } {
-  const corpo = document.body;
-  const bruto = corpo ? (incluirOculto ? (corpo.textContent ?? '') : corpo.innerText) : '';
-  const achou = t === ''
-    ? false
-    : caseSensitive ? bruto.includes(t) : bruto.toLowerCase().includes(t.toLowerCase());
-  return { achou, url: location.href };
-}
-
-/**
- * Uma leitura so da pagina: o texto esta la? E qual a URL agora? Mesma sonda
- * que o `wait_for_text` usa no laco dele, exportada para o gancho de
- * confirmacao do clique (`capacidades/confirmar.ts`) nao reescrever outra.
+ * Uma leitura so da pagina: o texto esta la (inclusive em shadow root e iframe da mesma origem)? E qual a URL
+ * agora? Usada pelo `wait_for_text` e pela confirmacao do clique (`capacidades/confirmar.ts`). `incluirOculto`
+ * le o DOM inteiro, visivel ou nao; sem ele, so o renderizado.
  *
  * Falha de injecao (aba navegando, pagina interna do Chrome) vira
  * `achou: false` e `url` vazio — igual ao `wait_for_text` sempre tratou
@@ -76,8 +51,8 @@ export async function lerTextoDaPagina(
 ): Promise<{ achou: boolean; url: string }> {
   const [res] = await safeExecuteScript({
     target: { tabId },
-    func: sondaDeTexto,
-    args: [texto, opcoes.caseSensitive === true, opcoes.incluirOculto === true],
+    func: lerTexto,
+    args: [{ procurar: texto, caseSensitive: opcoes.caseSensitive === true, oculto: opcoes.incluirOculto === true }],
   });
   const r = res?.result as { achou?: boolean; url?: string } | undefined;
   return { achou: r?.achou === true, url: typeof r?.url === 'string' ? r.url : '' };
@@ -1054,8 +1029,11 @@ export async function resolverAlvoDaAcao(acao: AcaoComAlvo, tabId: number): Prom
     // `DOM.getNodeForLocation` exige x/y INTEIROS (int32) e um documento já
     // pedido nesta sessão de CDP — os dois já custaram defeito nesta casa.
     await dm.send(tabId, 'DOM.getDocument', { depth: 0 }).catch(() => {});
-    let noNoPonto: number | undefined;
-    try {
+    // Busca por texto/papel (24/12/2026): o hit-test do CDP nao enxerga a rolagem que `resolveTarget` acabou de
+    // fazer com a janela minimizada, e devolvia um ancestral (o clique saia ~270 px acima do alvo). Quem responde
+    // aqui e o DOM, num mundo isolado, onde a pagina nao consegue trocar `elementFromPoint`.
+    let noNoPonto: number | undefined = origem.tipo === 'semantico' ? await noNoPontoPeloDom(tabId, ponto) : undefined;
+    if (noNoPonto === undefined) try {
       const no = await dm.send<{ backendNodeId?: number }>(tabId, 'DOM.getNodeForLocation', {
         x: Math.round(ponto.x), y: Math.round(ponto.y), includeUserAgentShadowDOM: false,
       });
@@ -1094,10 +1072,13 @@ export async function resolverAlvoDaAcao(acao: AcaoComAlvo, tabId: number): Prom
   return montarAlvo(acao, tabId, como, backendNodeId, objectId, ponto);
 }
 
-/** Quem esta no ponto, segundo `document.elementFromPoint` (viewport do topo). */
+/** Quem esta no ponto, segundo `document.elementFromPoint` (viewport do topo), lido em mundo isolado. */
 async function noNoPontoPeloDom(tabId: number, ponto: { x: number; y: number }): Promise<number | undefined> {
   try {
+    const { frameTree } = await dm.send<{ frameTree: { frame: { id: string } } }>(tabId, 'Page.getFrameTree');
+    const { executionContextId } = await dm.send<{ executionContextId: number }>(tabId, 'Page.createIsolatedWorld', { frameId: frameTree.frame.id });
     const ev = await dm.send<{ result?: { objectId?: string } }>(tabId, 'Runtime.evaluate', {
+      contextId: executionContextId,
       expression: `document.elementFromPoint(${Math.round(ponto.x)}, ${Math.round(ponto.y)})`,
     });
     const oid = ev?.result?.objectId;
@@ -1383,12 +1364,6 @@ class ExecutionEngine {
           return { success: true };
         }
 
-        case 'open_tab': {
-          const newUrl = (action.params?.url as string | undefined) ?? 'about:blank';
-          const newTabId = await workspaceManager.addTab(ws.workspaceId, newUrl);
-          return { success: true, data: { newTabId } };
-        }
-
         case 'switch_tab': {
           // FURO 1: mesma funcao que o freio usa (`resolverAlvoDeSwitchTab`)
           // — nunca mais um `||`/`??` proprio aqui que possa divergir do que
@@ -1451,7 +1426,7 @@ class ExecutionEngine {
           const caseSensitive = (action.params?.case_sensitive as boolean | undefined) ?? false;
           // `incluir_oculto` (opcional, padrao false): sem ele a leitura e a de
           // sempre (`innerText`, so o renderizado). Com true, `textContent` —
-          // acha texto em `display:none`. Ver `sondaDeTexto` no topo do arquivo.
+          // acha texto em `display:none`. Ver `lerTexto` (texto-da-pagina.ts).
           const incluirOculto = (action.params?.incluir_oculto as boolean | undefined) === true;
 
           if (!searchText) return { success: false, error: 'wait_for_text requires params.text' };
@@ -1562,30 +1537,18 @@ class ExecutionEngine {
 
         case 'extract': {
           const selector = action.params?.selector as string | undefined;
-          // from_length: if provided, return text starting at that character offset
-          // (useful for reading new content that appeared since last read).
-          // Default: return the LAST 5000 chars (tail) — best for chat pages where
-          // the relevant content is always at the bottom.
           const fromLength = (action.params?.from_length as number | undefined) ?? 0;
           const maxChars = (action.params?.max_chars as number | undefined) ?? 5000;
+          // from >= 0 le a partir dali (0 = comeco, o padrao); negativo = cauda.
+          if (!selector) {
+            const [lido] = await safeExecuteScript({ target: { tabId }, func: lerTexto, args: [{ max: maxChars, desde: fromLength }] });
+            return { success: true, data: (lido?.result as TextoLido | undefined)?.texto };
+          }
           const [extracted] = await safeExecuteScript({
             target: { tabId },
-            func: (sel: string, from: number, max: number) => {
-              if (sel) {
-                const els = Array.from(document.querySelectorAll(sel));
-                return els.map((el) => (el as HTMLElement).innerText).join('\n').slice(0, max);
-              }
-              const full = document.body.innerText;
-              // from >= 0 le a partir dali (0 = comeco, o padrao). Antes a condicao
-              // era `from > 0`, entao o padrao caia na CAUDA: um subagente leu a
-              // ultima sumula de uma lista do STF achando que era a primeira.
-              // Cauda so quando pedida explicitamente, com from negativo.
-              if (from >= 0 && from < full.length) {
-                return full.slice(from, from + max);
-              }
-              return full.slice(-max);
-            },
-            args: [selector ?? '', fromLength, maxChars],
+            func: (sel: string, max: number) => Array.from(document.querySelectorAll(sel))
+              .map((el) => (el as HTMLElement).innerText).join('\n').slice(0, max),
+            args: [selector, maxChars],
           });
           return { success: true, data: extracted?.result };
         }
@@ -1646,27 +1609,15 @@ class ExecutionEngine {
           }
 
           if (!textToCopy && action.target?.strategy === 'agent-id' && action.target.agentId !== undefined) {
-            const refId = action.target.agentId;
-            const [res] = await safeExecuteScript({
-              target: { tabId },
-              func: (id: number) => {
-                const el = document.querySelector(`[data-agent-ref="${id}"]`);
-                return el ? (el as HTMLElement).innerText : null;
-              },
-              args: [refId],
+            const no = await dm.send<{ object?: { objectId?: string } }>(tabId, 'DOM.resolveNode', { backendNodeId: action.target.agentId });
+            const r = no?.object?.objectId && await dm.send<{ result?: { value?: string } }>(tabId, 'Runtime.callFunctionOn', {
+              objectId: no.object.objectId, functionDeclaration: 'function(){ return this.innerText || this.value || this.textContent || ""; }', returnByValue: true,
             });
-            textToCopy = (res?.result as string | null) ?? undefined;
-          }
-
-          // Also support reading from memory bank
-          if (!textToCopy && action.params?.key) {
-            const memKey = action.params.key as string;
-            const memBox = ws.memoryBox ?? {};
-            textToCopy = memBox[memKey];
+            textToCopy = (r && r.result?.value) || undefined;
           }
 
           if (!textToCopy) {
-            return { success: false, error: 'copy_to_clipboard: no text resolved. Provide params.text, params.selector, params.key (memory), or target with agent-id.' };
+            return { success: false, error: 'copy_to_clipboard: no text resolved. Provide params.text, params.selector, or target with agent-id.' };
           }
 
           // Write to clipboard using CDP (more reliable than scripting API for clipboard)

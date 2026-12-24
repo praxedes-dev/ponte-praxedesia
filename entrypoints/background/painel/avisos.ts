@@ -1,9 +1,9 @@
 /**
  * Aviso do Windows quando um agente fica ESPERANDO o usuário.
  *
- * Tres situacoes chamam `avisarEspera`: captcha/desafio detectado (capacidades/
- * desafio.ts), acao barrada pelo freio que pede `confirm` (bridge/index.ts) e
- * pagina de login com a senha por preencher (capacidades/espera-login.ts).
+ * Duas situacoes chamam `avisarEspera`: captcha que o agente nao venceu (capacidades/desafio.ts) e pagina
+ * de login que o cofre nao cobre (capacidades/espera-login.ts). E so um lembrete para quem esta no PC: nada
+ * espera por ele, porque o dono pode estar longe. Quem pergunta e o agente, no chat (24/12/2026).
  *
  * Texto: "Ponte esperando você no <site>: <motivo>". Clicar traz a aba/janela
  * para a frente. No maximo 1 aviso por aba a cada 2 minutos (senao uma pagina que
@@ -70,34 +70,20 @@ export interface RegistroAviso {
   tabId: number;
   site: string;
   motivo: string;
-  /** criada: foi para o Windows; local: host de teste, so registrado (nada na tela); simulada: host de teste COM o modo de teste de decisao ligado (v6.1 f), a decisao existe mas nada foi ao Windows; suprimida: antirepeticao; desligada: opcao do painel. */
-  resultado: 'criada' | 'local' | 'simulada' | 'suprimida' | 'desligada' | 'erro';
+  /** criada: foi para o Windows; local: host de teste, so registrado (nada na tela); suprimida: antirepeticao; desligada: opcao do painel. */
+  resultado: 'criada' | 'local' | 'suprimida' | 'desligada' | 'erro';
   /** O texto exato enviado ao Windows (so quando criada). */
   mensagem?: string;
   erro?: string;
 }
 
 const ultimoPorAba = new Map<number, number>();
-let sequenciaDeDecisao = 0;
 /** Ultimos avisos tentados (diagnostico e teste). */
 export const registroAvisos: RegistroAviso[] = [];
 
 function anotar(r: RegistroAviso): void {
   registroAvisos.unshift(r);
   if (registroAvisos.length > 30) registroAvisos.length = 30;
-}
-
-const CHAVE_MODO_TESTE = 'decisaoModoTeste';
-/**
- * v6.1 (f), SO TESTE: com este modo ligado (cap_decisao_teste_admin, chrome.storage.session, some ao fechar o Chrome),
- * um host local/teste passa a abrir a decisao COMO SE a notificacao tivesse saido, sem mandar nada ao Windows. Host
- * de verdade nao muda em nada. Serve para exercitar o fluxo (aguardando, negada, parar tudo) sem incomodar o usuário.
- */
-export async function modoTesteDecisaoLigado(): Promise<boolean> {
-  try { return (await chrome.storage.session.get(CHAVE_MODO_TESTE))[CHAVE_MODO_TESTE] === true; } catch { return false; }
-}
-export async function ligarModoTesteDecisao(ligado: boolean): Promise<void> {
-  try { await chrome.storage.session.set({ [CHAVE_MODO_TESTE]: ligado }); } catch { /* sem sessao: modo desligado */ }
 }
 
 export async function avisosLigados(): Promise<boolean> {
@@ -152,7 +138,6 @@ export async function avisarEspera(tabId: number, motivo: string, siteAlvo?: str
         message: mensagem,
         iconUrl: chrome.runtime.getURL('icon-t-128.png'),
         priority: 2,
-        requireInteraction: true,
       }, () => {
         const e = chrome.runtime.lastError;
         if (e) reject(new Error(e.message)); else resolve();
@@ -164,64 +149,6 @@ export async function avisarEspera(tabId: number, motivo: string, siteAlvo?: str
     ultimoPorAba.delete(tabId);
     anotar({ quando: agora, tabId, site, motivo, resultado: 'erro', erro: String(err) });
     return false;
-  }
-}
-
-/**
- * v6.1 (f): notificacao COM DOIS BOTOES (decisao do usuário, ver decisoes.ts). Diferente de
- * `avisarEspera`: nao tem a antirepeticao de 2 min (cada decisao e uma pergunta diferente; quem evita
- * a repeticao e o cofre, por chave), mas segue as duas travas de sempre: host local/teste NUNCA
- * notifica e o liga/desliga do painel vale. Devolve o id da notificacao, ou null se nao saiu (e entao
- * nao ha decisao: o comando barrado volta com a mensagem de sempre).
- */
-export async function avisarComDecisao(
-  tabId: number, motivo: string, botoes: [string, string], siteAlvo?: string,
-): Promise<string | null> {
-  const agora = Date.now();
-  let site = siteAlvo || 'navegador';
-  if (!siteAlvo) {
-    try {
-      const tab = await chrome.tabs.get(tabId);
-      if (tab.url) site = new URL(tab.url).host || site;
-    } catch { /* aba sumiu */ }
-  }
-  if (!(await avisosLigados())) {
-    anotar({ quando: agora, tabId, site, motivo, resultado: 'desligada' });
-    return null;
-  }
-  const mensagem = textoDoAviso(nomeAmigavel(site), motivo);
-  if (ehHostLocal(site)) {
-    if (await modoTesteDecisaoLigado()) {
-      const idSimulado = `${idDaNotificacao(tabId, agora)}_${sequenciaDeDecisao++}`;
-      anotar({ quando: agora, tabId, site, motivo, resultado: 'simulada', mensagem });
-      return idSimulado;
-    }
-    anotar({ quando: agora, tabId, site, motivo, resultado: 'local', mensagem });
-    return null;
-  }
-  // Sufixo sequencial: duas decisoes na mesma aba no mesmo milissegundo nao podem dividir o id do botao.
-  const id = `${idDaNotificacao(tabId, agora)}_${sequenciaDeDecisao++}`;
-  try {
-    await new Promise<void>((resolve, reject) => {
-      chrome.notifications.create(id, {
-        type: 'basic',
-        title: 'PraxedesIA v6',
-        message: mensagem,
-        iconUrl: chrome.runtime.getURL('icon-t-128.png'),
-        priority: 2,
-        requireInteraction: true,
-        buttons: [{ title: botoes[0] }, { title: botoes[1] }],
-      }, () => {
-        const e = chrome.runtime.lastError;
-        if (e) reject(new Error(e.message)); else resolve();
-      });
-    });
-    ultimoPorAba.set(tabId, agora); // o aviso simples da mesma aba nao repete por cima
-    anotar({ quando: agora, tabId, site, motivo, resultado: 'criada', mensagem });
-    return id;
-  } catch (err) {
-    anotar({ quando: agora, tabId, site, motivo, resultado: 'erro', erro: String(err) });
-    return null;
   }
 }
 

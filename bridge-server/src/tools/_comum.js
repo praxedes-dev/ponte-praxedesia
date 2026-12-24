@@ -22,9 +22,8 @@ export const SEMANTIC_TARGET_PROPS = {
   exato: {
     type: 'boolean',
     description:
-      'Na busca por text/role/placeholder/ariaLabel (sem ref): casa o nome INTEIRO (sem diferenciar maiuscula) '
-      + 'em vez de substring e, se mais de um elemento casar, RECUSA e lista os candidatos em vez de '
-      + 'escolher o primeiro. Use quando houver nomes parecidos ("Assinar" x "Nao assinar"). Padrao: false.',
+      'Busca sem ref: casa o nome INTEIRO e, se mais de um casar, recusa e lista os candidatos em vez de pegar o '
+      + 'primeiro. Use com nomes parecidos ("Assinar" x "Nao assinar").',
   },
 };
 

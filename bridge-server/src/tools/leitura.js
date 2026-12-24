@@ -3,11 +3,7 @@
 export const TOOLS = [
   {
     name: 'browser_read_page',
-    description:
-      'Le a pagina e devolve os elementos com que da para interagir, cada um com a ref numerica '
-      + 'que browser_click e browser_type aceitam. Use isto antes de clicar ou digitar: e mais barato '
-      + 'e mais confiavel que screenshot. Por padrao traz so o que e interativo; use mode "full" '
-      + 'quando precisar da estrutura inteira da pagina.',
+    description: 'Le a pagina (inclusive iframes) e devolve os elementos com que da para interagir, cada um com a ref que browser_click e browser_type aceitam. Mais barato e mais confiavel que print. mode "full" traz a estrutura e os textos.',
     inputSchema: {
       type: 'object',
       properties: {

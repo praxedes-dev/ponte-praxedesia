@@ -7,15 +7,7 @@
 export const TOOLS = [
   {
     name: 'browser_network_requests',
-    description:
-      'Lista as requisicoes que a aba pediu, do mais novo para o mais velho: URL, metodo, tipo '
-      + '(Document/XHR/Fetch/Script/...), status, tamanho e falha, quando houver. Serve para ver o '
-      + 'que uma pagina do PJe ou de um tribunal pediu por baixo dos panos, sem abrir o DevTools. '
-      + 'O buffer e por aba e vale desde a ultima reconexao da extensao (reload da ponte ou o '
-      + 'service worker dormir apaga tudo). Atencao: se voce abriu a aba com browser_tab_open ja '
-      + 'passando url, o documento principal dela NAO aparece aqui (a pagina comeca a carregar antes '
-      + 'da ponte anexar o depurador) — abra a aba em branco e navegue depois com browser_navigate '
-      + 'para capturar o documento tambem.',
+    description: 'Lista as requisicoes da aba, da mais nova para a mais velha: URL, metodo, tipo, status, tamanho e falha. Vale desde a ultima reconexao da extensao. Para pegar tambem o documento principal, abra a aba em branco e so depois navegue.',
     inputSchema: {
       type: 'object',
       properties: {

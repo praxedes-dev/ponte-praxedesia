@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { appendFile, mkdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -10,12 +11,13 @@ import {
   ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 
-import { BridgeLink, HOST, PORT } from './hub.js';
+import { BridgeLink } from './hub.js';
 import { TOOLS, TOOL_BY_NAME } from './tools.js';
 import { formatarPagina, procurar } from './format.js';
 import { CONFIG_DIR, getToken } from './token.js';
 import { ROTEIRO_TOOL, executarRoteiro } from './roteiro.js';
 import { MIDIA_TOOL, baixarMidia } from './midia.js';
+import { LER_VIDEO_TOOL, lerVideo } from './ler-video.js';
 import { COOKIES_SALVAR_TOOL, salvarCookies } from './cookies-salvar.js';
 import { YOUTUBE_TOOL, transcricaoYoutube } from './youtube.js';
 import { UPLOAD_CLIQUE_TOOL, uploadPorClique } from './upload-clique.js';
@@ -74,16 +76,16 @@ const USAR_PERFIL_TOOL = {
 
 // G1 (20/10/2026): regras de uso entregues uma vez por sessao, no handshake MCP.
 const INSTRUCOES = [
-  'Como usar a ponte PraxedesIA (Chrome real do usuário):',
-  '1. LEIA antes de ver: browser_read_page, browser_find ou browser_extract antes de qualquer print. Print so quando a leitura nao explica a tela.',
-  '2. Nao peca print e leitura da mesma pagina na mesma rodada; escolha um.',
-  '3. PARE quando o resultado que voce queria aparecer. Nao confirme o que ja esta confirmado.',
-  '4. Acao que falhou NAO se repete as cegas: releia a pagina (a tela mudou) e so entao decida.',
-  '5. Lista ou tabela: extraia de uma vez com browser_javascript (retorne o array pronto), em vez de ler item por item. Resposta acima de 12000 caracteres vai sozinha para um arquivo (o caminho vem na resposta): leia so o trecho que precisar.',
-  '6. Sequencia conhecida (Portal OAB, abas do PJe): use browser_roteiro, que confere a tela entre os passos e devolve um relatorio curto.',
-  '7. Ato irreversivel (assinar, pagar, excluir, enviar) ou login com senha por preencher: a ponte barra e o usuário recebe uma notificacao do Windows com botoes; o erro diz "aguardando decisao" com um id. Espere com browser_decisao {id}; APROVADA = repita a MESMA acao sem confirm (vale uma vez, 60 s); NEGADA = nao repita. Voce nunca aprova nem digita senha; confirm:true so depois de ele dizer sim no chat.',
-  '8. Em subagente, abra a sua aba (browser_tab_open) e passe "aba" em toda chamada.',
-  '9. Login: se a pagina pede login e o usuario e a senha JA estao preenchidos (gerenciador de senhas do usuário), pode clicar em Entrar/Login/Acessar sem perguntar: o usuário autorizou. Nunca digite senha; em site financeiro (bancos, InfinitePay) nao clique em login.',
+  'Ponte PraxedesIA: o Chrome real e logado do usuário.',
+  '- Leia (browser_read_page, browser_find, browser_extract) antes de print; print so quando a leitura nao explica a tela. Clique, Enter e escolha ja devolvem "mudou" (o que entrou e saiu da tela) e "erros_do_site": releia so se precisar de mais.',
+  '- Acao que falhou: releia a pagina antes de tentar de outro jeito.',
+  '- Lista ou tabela: um browser_javascript que devolve o array pronto. Resposta acima de 12000 caracteres vai para arquivo; leia so o trecho que precisar.',
+  '- Video: browser_ler_video para entender (fala com tempos e quadros), browser_baixar_midia para guardar o arquivo.',
+  '- Tela com receita pronta (Portal OAB, abas do PJe): browser_roteiro.',
+  '- Excluir, assinar, pagar, protocolar, banco: se o usuário PEDIU isto no chat, passe pedido:"<a frase dele>" ja na primeira chamada e siga, sem perguntar de novo. Se ele nao pediu, a ponte barra: pergunte no chat. Nada depende de ele estar no PC.',
+  '- Login: browser_entrar usa o cofre (senha e codigo de 2 fatores) sem mostrar nada. Usuario e senha ja preenchidos pelo Chrome: pode clicar em Entrar. Nunca digite senha.',
+  '- Captcha: a ponte espera e clica na caixinha. Sobrou desafio: olhe com browser_screenshot e tente com browser_click {x,y}, no maximo 3 vezes; depois mostre o print no chat.',
+  '- Subagente: abra a sua aba (browser_tab_open) e passe "aba" em toda chamada.',
 ].join('\n');
 
 const server = new Server(
@@ -100,6 +102,16 @@ export const TOOLS_ENXUTO = new Set([
   'browser_roteiro', 'browser_screenshot', 'browser_tabs_list', 'browser_status',
 ]);
 
+/** Manutencao da propria ponte: respondem se chamadas pelo nome, mas nao gastam contexto de toda sessao (54 usos em 56 mil). */
+const OCULTAS = new Set(['bridge_faxina_ociosos', 'bridge_limpar', 'bridge_fechar_aba_admin', 'bridge_capacidades', 'bridge_reload_extension', 'browser_forward']);
+
+/** Sinal de cancelamento da chamada em curso (Esc no cliente): tool longa para no proximo passo. */
+const chamadaAtual = new AsyncLocalStorage();
+function enviar(acao, args, timeout) {
+  if (chamadaAtual.getStore()?.aborted) return Promise.reject(new Error('cancelado pelo cliente: parei antes do proximo passo'));
+  return link.send(acao, args, timeout);
+}
+
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: listaDeTools(),
 }));
@@ -110,6 +122,7 @@ function listaDeTools() {
     USAR_PERFIL_TOOL,
     { ...ROTEIRO_TOOL, inputSchema: comAba(ROTEIRO_TOOL.inputSchema) },
     { ...MIDIA_TOOL, inputSchema: comAba(MIDIA_TOOL.inputSchema) },
+    { ...LER_VIDEO_TOOL, inputSchema: comAba(LER_VIDEO_TOOL.inputSchema) },
     { ...COOKIES_SALVAR_TOOL, inputSchema: comAba(COOKIES_SALVAR_TOOL.inputSchema) },
     { ...YOUTUBE_TOOL, inputSchema: comAba(YOUTUBE_TOOL.inputSchema) },
     { ...UPLOAD_CLIQUE_TOOL, inputSchema: comAba(UPLOAD_CLIQUE_TOOL.inputSchema) },
@@ -118,17 +131,19 @@ function listaDeTools() {
     ...AISTUDIO_TOOLS.map((t) => ({ ...t, inputSchema: comAba(t.inputSchema) })),
     ...TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema: comAba(inputSchema) })),
   ];
-  return process.env.PRAXEDES_BRIDGE_ENXUTO === '1' ? todas.filter((t) => TOOLS_ENXUTO.has(t.name)) : todas;
+  return todas.filter((t) => (process.env.PRAXEDES_BRIDGE_ENXUTO === '1' ? TOOLS_ENXUTO.has(t.name) : !OCULTAS.has(t.name)));
 }
 
-server.setRequestHandler(CallToolRequestSchema, async (req) => {
+server.setRequestHandler(CallToolRequestSchema, (req, extra) => chamadaAtual.run(extra?.signal, () => atender(req)));
+
+async function atender(req) {
   // OCIOSO: toda chamada conta como atividade e, se o processo estava adormecido, religa antes.
   emVoo += 1;
   ultimaChamada = Date.now();
   const t0 = Date.now();
   let resposta;
   try {
-    await garantirAcordado();
+    await garantirAcordado(req.params?.name);
     resposta = limitarResposta(await tratarChamada(req), { tool: req.params?.name, input: req.params?.arguments ?? {}, dir: SAIDAS_DIR });
     return resposta;
   } finally {
@@ -136,7 +151,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
     ultimaChamada = Date.now();
     registrarMedicao(req.params?.name, Date.now() - t0, resposta);
   }
-});
+}
 
 async function tratarChamada(req) {
   const { name, arguments: input = {} } = req.params;
@@ -166,7 +181,7 @@ async function tratarChamada(req) {
 
   if (FLOW_TOOLS.some((t) => t.name === name)) {
     try {
-      const rel = await executarFlow(name, input, rodarTool, (acao, args, timeout) => link.send(acao, args, timeout), uploadPorClique);
+      const rel = await executarFlow(name, input, rodarTool, enviar, uploadPorClique);
       return textResult(JSON.stringify(rel, null, 1));
     } catch (err) {
       return errorResult(err.message);
@@ -175,7 +190,7 @@ async function tratarChamada(req) {
 
   if (GEMINI_TOOLS.some((t) => t.name === name)) {
     try {
-      const rel = await executarGemini(name, input, rodarTool, (acao, args, timeout) => link.send(acao, args, timeout), uploadPorClique);
+      const rel = await executarGemini(name, input, rodarTool, enviar, uploadPorClique);
       return textResult(JSON.stringify(rel, null, 1));
     } catch (err) {
       return errorResult(err.message);
@@ -184,7 +199,7 @@ async function tratarChamada(req) {
 
   if (AISTUDIO_TOOLS.some((t) => t.name === name)) {
     try {
-      const rel = await executarAistudio(name, input, rodarTool, (acao, args, timeout) => link.send(acao, args, timeout));
+      const rel = await executarAistudio(name, input, rodarTool, enviar);
       return textResult(JSON.stringify(rel, null, 1));
     } catch (err) {
       return errorResult(err.message);
@@ -193,7 +208,7 @@ async function tratarChamada(req) {
 
   if (name === UPLOAD_CLIQUE_TOOL.name) {
     try {
-      const rel = await uploadPorClique(input, rodarTool, (acao, args, timeout) => link.send(acao, args, timeout));
+      const rel = await uploadPorClique(input, rodarTool, enviar);
       return textResult(JSON.stringify(rel));
     } catch (err) {
       return errorResult(err.message);
@@ -202,7 +217,7 @@ async function tratarChamada(req) {
 
   if (name === YOUTUBE_TOOL.name) {
     try {
-      const rel = await transcricaoYoutube(input, (acao, args, timeout) => link.send(acao, input.aba !== undefined ? { ...args, aba: input.aba } : args, timeout));
+      const rel = await transcricaoYoutube(input, (acao, args, timeout) => enviar(acao, input.aba !== undefined ? { ...args, aba: input.aba } : args, timeout));
       return textResult(JSON.stringify(rel, null, 1));
     } catch (err) {
       return errorResult(err.message);
@@ -211,8 +226,16 @@ async function tratarChamada(req) {
 
   if (name === COOKIES_SALVAR_TOOL.name) {
     try {
-      const rel = await salvarCookies(input, (acao, args, timeout) => link.send(acao, input.aba !== undefined ? { ...args, aba: input.aba } : args, timeout));
+      const rel = await salvarCookies(input, (acao, args, timeout) => enviar(acao, input.aba !== undefined ? { ...args, aba: input.aba } : args, timeout));
       return textResult(JSON.stringify(rel, null, 2));
+    } catch (err) {
+      return errorResult(err.message);
+    }
+  }
+
+  if (name === LER_VIDEO_TOOL.name) {
+    try {
+      return await lerVideo(input, (acao, args, timeout) => enviar(acao, input.aba !== undefined ? { ...args, aba: input.aba } : args, timeout), { sinal: chamadaAtual.getStore() });
     } catch (err) {
       return errorResult(err.message);
     }
@@ -220,7 +243,7 @@ async function tratarChamada(req) {
 
   if (name === MIDIA_TOOL.name) {
     try {
-      const rel = await baixarMidia(input, (acao, args, timeout) => link.send(acao, input.aba !== undefined ? { ...args, aba: input.aba } : args, timeout));
+      const rel = await baixarMidia(input, (acao, args, timeout) => enviar(acao, input.aba !== undefined ? { ...args, aba: input.aba } : args, timeout), { sinal: chamadaAtual.getStore() });
       const texto = JSON.stringify(rel, null, 2);
       return rel.ok ? textResult(texto) : errorResult(`nada baixado. ${texto}`);
     } catch (err) {
@@ -250,22 +273,43 @@ function comAba(schema) {
       ...(schema.properties ?? {}),
       aba: {
         type: 'number',
-        description: 'Opcional. tabId de uma aba que VOCE abriu com browser_tab_open (o newTabId). O comando age '
-          + 'nela e so nele, sem mudar a aba da sessao. Use quando houver varios subagentes na mesma sessao: '
-          + 'cada um abre a sua e passa "aba" em TODA chamada.',
+        description: 'tabId de aba aberta por VOCE (browser_tab_open). Subagente: passe em toda chamada.',
       },
     },
   };
+}
+
+/**
+ * O SDK nao confere o que o agente manda. Nome de parametro errado ("tecla" por "key", "coordinate" por x/y)
+ * virava erro obscuro la na extensao; aqui a resposta ja diz os nomes certos.
+ */
+function parametroFaltando(tool, input) {
+  const props = Object.keys(tool.inputSchema?.properties ?? {});
+  const faltam = (tool.inputSchema?.required ?? []).filter((k) => input[k] === undefined);
+  const semAlvo = ['browser_click', 'browser_hover'].includes(tool.name)
+    && !['ref', 'ref_moldura', 'text', 'role', 'placeholder', 'ariaLabel', 'x'].some((k) => input[k] !== undefined);
+  if (!faltam.length && !semAlvo) return null;
+  const estranhos = Object.keys(input).filter((k) => !props.includes(k) && !['aba', 'confirm'].includes(k));
+  return `${tool.name}: ${faltam.length ? `falta ${faltam.join(', ')}` : 'diga onde: ref, text ou x e y'}.`
+    + `${estranhos.length ? ` Nao conheco: ${estranhos.join(', ')}.` : ''} Parametros: ${props.join(', ')}.`;
 }
 
 async function rodarTool(name, input, { bruto = false, timeout_ms: tetoMs } = {}) {
   const tool = TOOL_BY_NAME.get(name);
   if (!tool) return errorResult(`tool desconhecida: ${name}`);
 
+  const falta = parametroFaltando(tool, input);
+  if (falta) return errorResult(falta);
+  const pedido = typeof input.pedido === 'string' ? input.pedido.trim() : '';
+  if (input.confirm === true && !pedido) {
+    return errorResult(`${name}: confirm nao vale mais sozinho. Se o usuário pediu isto no chat, repita com pedido:"<a frase dele>"; se nao pediu, pergunte a ele no chat.`);
+  }
+
   const args = tool.build ? tool.build(input) : {};
   // Aba explicita por comando: cada subagente age na SUA aba (ver comAba).
   if (input.aba !== undefined && input.aba !== null) args.aba = input.aba;
-  if (input.confirm === true) args.confirm = true;
+  // A extensao le `confirm`; a frase vai junto para a auditoria (bridge_auditoria mostra quem fez o que a pedido de que).
+  if (pedido) { args.confirm = true; args.pedido = pedido.slice(0, 300); }
   let timeout = typeof tool.timeout === 'function' ? tool.timeout(input) : tool.timeout;
   // B2: o roteiro passa o tempo que lhe resta; o transporte nunca espera mais que isso
   // (nem mais que o teto proprio da tool). 60 s e o padrao do hub (hub.js DEFAULT_TIMEOUT_MS).
@@ -275,7 +319,7 @@ async function rodarTool(name, input, { bruto = false, timeout_ms: tetoMs } = {}
   const acao = typeof tool.action === 'function' ? tool.action(input) : tool.action;
 
   try {
-    const data = await link.send(acao, args, timeout);
+    const data = await enviar(acao, args, timeout);
 
     // O que a extensao nao alcanca: gravar em disco. Ela devolve base64 e a
     // escrita acontece aqui, do lado que roda no Windows.
@@ -409,9 +453,13 @@ async function verificarOcioso() {
 }
 
 /** Religa o link se o processo estava adormecido; quem acorda como hub espera a extensao voltar. */
-async function garantirAcordado() {
+async function garantirAcordado(tool) {
   armarOcioso(OCIOSO_MIN * 60_000);
-  if (!link.suspenso) return;
+  if (!link.suspenso) {
+    // Troca de hub leva ate 1 s: espera em vez de devolver "sem conexao" na hora.
+    for (const fim = Date.now() + 8_000; !link.connected && tool !== 'browser_status' && Date.now() < fim;) await new Promise((r) => setTimeout(r, 200));
+    return;
+  }
   acordando ??= (async () => {
     try {
       await link.acordar();

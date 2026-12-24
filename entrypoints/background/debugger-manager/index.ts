@@ -108,15 +108,32 @@ class DebuggerManager {
   async attach(tabId: number): Promise<void> {
     this.init();
     if (this.sessions.has(tabId)) return;
-    
-    await chrome.debugger.attach({ tabId }, '1.3');
-    this.sessions.add(tabId);
-    
-    await this.send(tabId, 'Page.enable');
-    await this.send(tabId, 'Runtime.enable');
-    await this.send(tabId, 'Network.enable');
+    await this.anexar(tabId);
+  }
 
+  /** Uma anexacao por vez em cada aba: dois comandos juntos se soltavam um ao outro. */
+  private anexando = new Map<number, Promise<void>>();
+  private async anexar(tabId: number): Promise<void> {
+    const ja = this.anexando.get(tabId);
+    if (ja) return ja;
+    const sessao = this.abrirSessao(tabId).finally(() => { this.anexando.delete(tabId); });
+    this.anexando.set(tabId, sessao);
+    await sessao;
     await this.rodarGanchosAoAnexar(tabId);
+  }
+
+  private async abrirSessao(tabId: number): Promise<void> {
+    // Solta o que houver antes: sessao morta, ou a que ficou de quando o service worker reiniciou.
+    this.sessions.delete(tabId);
+    await chrome.debugger.detach({ tabId }).catch(() => {});
+    await chrome.debugger.attach({ tabId }, '1.3');
+    await chrome.debugger.sendCommand({ tabId }, 'Page.enable');
+    if (!(await siteSimples(tabId))) {
+      await chrome.debugger.sendCommand({ tabId }, 'Runtime.enable');
+      await chrome.debugger.sendCommand({ tabId }, 'Network.enable');
+    }
+    // So depois de tudo ligado: com a aba na lista e um `enable` falho, os ganchos (dialogo, rede) nunca rodavam.
+    this.sessions.add(tabId);
   }
 
   async detach(tabId: number): Promise<void> {
@@ -137,46 +154,14 @@ class DebuggerManager {
     return abas.length;
   }
 
-  /**
-   * v6.1 (b): politica de retry em `retry.ts` (leitura repete, acao nunca repete o que pode ter
-   * executado). O 4o parametro ficou so por compatibilidade de assinatura e nao e mais usado.
-   */
-  async send<T = unknown>(tabId: number, method: string, params?: object, _retryCount = 0): Promise<T> {
+  /** Repeticao em `retry.ts`: leitura repete quando o debugger cai; acao nunca repete o que pode ter executado. */
+  async send<T = unknown>(tabId: number, method: string, params?: object): Promise<T> {
     if (proibidoNoSimples(method, params) && (await siteSimples(tabId))) return {} as T;
     return enviarComRetry<T>(method, {
       enviar: async () => (await chrome.debugger.sendCommand({ tabId }, method, params ?? {})) as T,
-      reanexar: () => this.reanexar(tabId),
-      recarregar: () => this.recarregar(tabId),
+      reanexar: () => this.anexar(tabId),
       log: (msg) => console.log(`[Debugger] tab ${tabId}: ${msg}`),
     });
-  }
-
-  /** Anexa de novo (a sessao morreu) e refaz os enables e os ganchos de modulo. */
-  private async reanexar(tabId: number): Promise<void> {
-    this.sessions.delete(tabId);
-    try { await chrome.debugger.detach({ tabId }); } catch { /* ja solto */ }
-    await chrome.debugger.attach({ tabId }, '1.3');
-    this.sessions.add(tabId);
-
-    await chrome.debugger.sendCommand({ tabId }, 'Page.enable');
-    if (!(await siteSimples(tabId))) {
-      await chrome.debugger.sendCommand({ tabId }, 'Runtime.enable');
-      await chrome.debugger.sendCommand({ tabId }, 'Network.enable');
-    }
-
-    await this.rodarGanchosAoAnexar(tabId);
-  }
-
-  /** Recarrega a aba e espera `status: complete` (ate 10 s). Leitura que travou, uma vez. */
-  private async recarregar(tabId: number): Promise<void> {
-    await chrome.tabs.reload(tabId);
-    const limite = Date.now() + 10_000;
-    await new Promise((r) => setTimeout(r, 500));
-    while (Date.now() < limite) {
-      const aba = await chrome.tabs.get(tabId).catch(() => null);
-      if (!aba || aba.status === 'complete') break;
-      await new Promise((r) => setTimeout(r, 200));
-    }
   }
 
   /**
@@ -226,7 +211,7 @@ class DebuggerManager {
    * vez e devolve ao minimizado (fromSurface:false o Chrome recusa). Depois do
    * primeiro desenho os prints minimizados voltam a sair sozinhos.
    */
-  private async capturarComReserva(tabId: number, params: Record<string, unknown>): Promise<{ data: string }> {
+  async capturarComReserva(tabId: number, params: Record<string, unknown>): Promise<{ data: string }> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const prazo = new Promise<null>((r) => { timer = setTimeout(() => r(null), 2_500); });
     try {

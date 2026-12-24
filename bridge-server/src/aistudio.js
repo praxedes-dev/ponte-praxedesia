@@ -1,6 +1,6 @@
 /**
  * Google AI Studio (aistudio.google.com) PELA TELA, em uma chamada (09/11/2026,
- * pedido do usuario). Mesmo molde do flow.js: cada tool junta o que custava
+ * pedido do usuário). Mesmo molde do flow.js: cada tool junta o que custava
  * dezenas de chamadas, passando pelas MESMAS tools da ponte (rodarTool: freio,
  * aba explicita). Clique e digitacao reais. NAO chama a API interna do site e
  * nao toca no BotGuard: o estudo apis-internas\ai-studio.md so serviu para
@@ -23,7 +23,7 @@
  *   (comportamento do site; a tool nao apaga nada).
  */
 /*
- * 05/12/2026 (pedido do usuario): conta, System instruction salva, ferramentas e continuar.
+ * 05/12/2026 (pedido do usuário): conta, System instruction salva, ferramentas e continuar.
  * - conta: e-mail (vai como ?authuser=<e-mail>, o site redireciona para o /u/N certo) ou o N
  *   do /u/N. Sem o parametro: arquivo "aistudio-conta" na pasta de config da ponte (o e-mail
  *   da conta PRO fica fora do codigo, que tem copia publica), senao /u/0. A conta e LIDA na
@@ -44,8 +44,8 @@
  * o botao "Stop" e lido por JS (/(^|\s)Stop$/) e o resultado e o ms-image-chunk do turno sem ms-thought-chunk.
  */
 import { existsSync, mkdirSync, writeFileSync, readFileSync, openSync, readSync, closeSync } from 'node:fs';
-import { join } from 'node:path';
 import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { criarContexto } from './flow.js';
 import { uploadPorClique } from './upload-clique.js';
 import { CONFIG_DIR } from './token.js';
@@ -76,27 +76,16 @@ function contaPadrao() {
 export const AISTUDIO_TOOLS = [
   {
     name: 'browser_aistudio_gerar',
-    description:
-      'Google AI Studio (Chrome logado), PELA TELA: abre um prompt NOVO com o modelo, ajusta no painel Run settings so '
-      + 'o que voce passar (clique real nos selects, conferido por leitura), digita o prompt, clica em Run e, se '
-      + 'esperar (padrao), espera o resultado e baixa a midia gerada (imagem ou video) para a pasta. Devolve '
-      + '{estado, arquivos[], texto?, conta, turno_base, url_do_prompt}. Modelos: gemini-nano-banana-3 (imagem, o mais novo: 1K a 8K, '
-      + 'fundo transparente), gemini-nano-banana-2.1 (imagem), '
-      + 'gemini-omni-1.2-flash (video), gemini-3.8-flash e gemini-4-neon (texto); a lista completa da conta sai em '
-      + 'browser_aistudio_modelos. Escolhe a conta Google, uma System instruction SALVA pelo titulo (os "bots" do Dr. '
-      + 'usuario) ou uma escrita por voce (instrucao_texto), e liga ferramentas (busca no Google, mapas, execucao de '
-      + 'codigo, leitura de URL). Com continuar:true manda o prompt na conversa ja aberta na aba (pergunta de seguimento). '
-      + 'Usa a cota do usuario: uma geracao por chamada, sem laco. O site grava cada prompt na biblioteca dele. Se um '
-      + 'controle nao existir (ex.: duracao_s fora do Omni, instrucao sem esse titulo), falha antes de enviar e nada e gasto.',
+    description: 'Google AI Studio pela tela: abre prompt novo (ou continuar:true na conversa da aba), aplica so os ajustes passados, envia, espera e baixa a midia. Devolve {estado, arquivos[], texto?, conta, turno_base, url_do_prompt}. Imagem: gemini-nano-banana-3; video: gemini-omni-1.2-flash; texto: gemini-3.8-flash, gemini-4-neon; outros em browser_aistudio_modelos. Gasta a cota do usuário: uma geracao por chamada, sem laco. Controle inexistente no modelo falha antes de enviar.',
     inputSchema: {
       type: 'object',
       properties: {
         modelo: { type: 'string', description: 'Id do modelo, ex. gemini-nano-banana-2.1, gemini-omni-1.2-flash, gemini-3.8-flash, gemini-4-neon. Obrigatorio em prompt novo; com continuar, se vier, so confere.' },
         prompt: { type: 'string', description: 'O que gerar.' },
-        conta: { type: 'string', description: 'Conta Google: e-mail (ex. fulano@gmail.com) ou o numero N do /u/N. Padrao: a conta PRO configurada na ponte. A conta e conferida na tela antes de enviar.' },
+        conta: { type: 'string', description: 'Conta Google: e-mail (ex. fulano@exemplo.com) ou o numero N do /u/N. Padrao: a conta PRO configurada na ponte. A conta e conferida na tela antes de enviar.' },
         instrucao: { type: 'string', description: 'Titulo de uma System instruction SALVA no AI Studio (sem diferenciar maiuscula). Sem titulo ("Untitled") nao da para escolher. Com instrucao_texto, e o titulo com que a instrucao nova e salva. So em prompt novo.' },
-        instrucao_texto: { type: 'string', description: 'System instruction escrita por voce (o "bot" do agente). Fica SALVA no AI Studio com o titulo de instrucao (padrao "ponte", reaproveitado a cada chamada) e serve de novo depois com instrucao:"<titulo>". Titulo que ja existe so e sobrescrito se comecar com "ponte": as do usuario nunca sao tocadas. So em prompt novo.' },
-        ferramentas: { type: 'array', items: { type: 'string', enum: Object.keys(FERRAMENTAS) }, description: 'Ferramentas a LIGAR no painel: busca (Grounding with Google Search), mapas (Google Maps), codigo (Code execution), url (URL context). As outras ficam como o site deixar.' },
+        instrucao_texto: { type: 'string', description: 'System instruction escrita por voce (o "bot" do agente). Fica SALVA no AI Studio com o titulo de instrucao (padrao "ponte", reaproveitado a cada chamada) e serve de novo depois com instrucao:"<titulo>". Titulo que ja existe so e sobrescrito se comecar com "ponte": as do usuário nunca sao tocadas. So em prompt novo.' },
+        ferramentas: { type: 'array', items: { type: 'string', enum: Object.keys(FERRAMENTAS) }, description: 'Ferramentas a LIGAR no painel: busca (Grounding with Google Search), mapas (Google Maps), codigo (Code execution), url (URL context). So nesta chamada: as demais ficam desligadas e tudo volta ao estado anterior depois.' },
         continuar: { type: 'boolean', description: 'true = manda o prompt na conversa JA ABERTA nesta aba (depois de um gerar), sem abrir prompt novo. Nao aceita conta nem instrucao.' },
         proporcao: { type: 'string', description: 'Aspect ratio do painel: Auto, 1:1, 16:9, 9:16... (imagem e Omni). No gemini-nano-banana-3 tambem 4:1, 1:4, 8:1, 1:8. Padrao: o do site.' },
         resolucao: { type: 'string', description: 'Imagem: 1K, 2K, 4K (o gemini-nano-banana-3 tem tambem 8K, ~67 megapixels: 8192x8192 em 1:1). Omni: 360p, 720p, 1080p, 4k. Padrao: o do site.' },
@@ -503,7 +492,7 @@ const SETAR_CAMPO = (seletor, valor) => `${VIS} ${DIALOGO} var e=d&&d.querySelec
 
 /**
  * Instrucao escrita pelo agente (instrucao_texto). Cria com o titulo pedido, ou, se o titulo ja
- * existe, SO sobrescreve quando ele comeca com "ponte" (as do usuario nunca sao tocadas).
+ * existe, SO sobrescreve quando ele comeca com "ponte" (as do usuário nunca sao tocadas).
  * O site grava no localStorage quando o painel FECHA (aferido 05/12/2026), no fim da lista.
  */
 async function escreverInstrucao(ctx, titulo, texto) {
@@ -546,7 +535,7 @@ async function escreverInstrucao(ctx, titulo, texto) {
 /*
  * Ferramentas (05/12/2026): a chave do painel e PREFERENCIA DO USUARIO. Clique real nela grava em
  * localStorage (aiStudioUserPreference.enableSearchAsATool etc.) e vale para todo chat novo, inclusive
- * os que o usuario abre na mao (o teste "busca" deixou a busca ligada por padrao). Clique por JS
+ * os que o usuário abre na mao (o teste "busca" deixou a busca ligada por padrao). Clique por JS
  * muda so a tela e NAO grava. Por isso: cada chamada deixa ligadas EXATAMENTE as pedidas (as outras
  * desligadas) e, depois que a geracao comeca, devolve cada chave mexida ao estado anterior.
  */
@@ -599,7 +588,7 @@ async function ajustarFerramentas(ctx, pedidas) {
   return { ligadas: pedidas.slice(), mudadas };
 }
 
-/** Devolve as chaves mexidas ao estado anterior (preferencia do usuario). Nunca lanca. */
+/** Devolve as chaves mexidas ao estado anterior (preferencia do usuário). Nunca lanca. */
 async function restaurarFerramentas(ctx, mudadas) {
   const falhas = [];
   for (const m of [...mudadas].reverse()) {
@@ -861,7 +850,7 @@ async function gerar(input, ctx) {
     ajustes.instrucao = await escolherInstrucao(ctx, input.instrucao);
   }
   // Ferramentas exatas nesta chamada; as chaves mexidas voltam ao estado anterior assim que a geracao
-  // comeca (ou se der erro antes), para nao mudar o padrao dos chats do usuario.
+  // comeca (ou se der erro antes), para nao mudar o padrao dos chats do usuário.
   const ferr = await ajustarFerramentas(ctx, ferramentas);
   if (ferr.ligadas.length) ajustes.ferramentas = ferr.ligadas;
   let falhasRestaurar = [];

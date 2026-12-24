@@ -39,7 +39,7 @@ const cabecalho = (page) => `${page.url}\n${page.title}${page.aviso ? `\n[aviso]
 /** Uma linha so, no cabecalho, para as marcas "[fora]" (antes cada linha repetia a explicacao). */
 const notaForaDaVista = (els) => {
   const n = els.filter((e) => e.foraDaVista).length;
-  return n ? `\n[aviso] ${n} elemento(s) [fora]: browser_scroll ate eles e releia antes de clicar` : '';
+  return n ? `\n[fora] = fora da janela agora (${n}): clique ou digite pela ref, a ponte rola ate ele sozinha` : '';
 };
 
 /** `moldura`: so o conteudo das molduras cujo host contem o texto (L2); a pagina principal sai da leitura. */
@@ -83,7 +83,7 @@ export function formatarPagina(pageBruta, input = {}) {
   }
 
   const arvore = page.textContent || page.accessibilityTree || '';
-  const temFora = /\[fora\]$/m.test(arvore) ? '\n[aviso] linhas com [fora] estao fora da janela: browser_scroll ate elas e releia antes de clicar' : '';
+  const temFora = /\[fora\]$/m.test(arvore) ? '\n[fora] = fora da janela agora: clique ou digite pela ref, a ponte rola ate ele sozinha' : '';
   const corpo = `${cabecalho(page)}${temFora}\n\n${arvore}${secaoMolduras(page)}`;
   return cortar(corpo, maxChars, offset, 'browser_read_page com offset');
 }

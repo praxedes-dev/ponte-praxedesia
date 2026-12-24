@@ -27,7 +27,7 @@ export class BridgeLink extends EventEmitter {
     this.token = token;
 
     this.role = null;
-    /** Comandos meus aguardando resposta: id -> {resolve, reject, timer, perfil} */
+    /** Comandos meus aguardando resposta: id -> {resolve, reject, timer, ext} */
     this.pending = new Map();
 
     // Perfil ativo DESTA sessao (hub ou peer). Sessao que nunca chamou
@@ -41,6 +41,9 @@ export class BridgeLink extends EventEmitter {
     // substitui a conexao antiga dele; perfil diferente convive (item 2).
     this.extensoes = new Map();
     this.peers = new Map(); // clientId -> ws
+    // Comando de peer em andamento: id -> { peer, ext }. Sem isto, extensao que cai com o comando no meio so
+    // devolvia erro ao hub; o peer (quase todo agente) ficava parado ate o prazo, de 60 s a 5 min.
+    this.rotas = new Map();
 
     // Estado de peer
     this.upstream = null;
@@ -72,7 +75,7 @@ export class BridgeLink extends EventEmitter {
     try {
       await this.#becomeHub();
     } catch (err) {
-      if (err?.code !== 'EADDRINUSE') throw err;
+      if (err?.code !== 'EADDRINUSE') { this.#scheduleReelection(); throw err; }
       await this.#becomePeer();
     }
   }
@@ -146,7 +149,10 @@ export class BridgeLink extends EventEmitter {
           return ws.close(1008, `perfil "${perfil}" ja em uso`);
         }
 
-        atual?.close(1000, 'substituida');
+        if (atual) {
+          this.#falharDaExtensao(atual);
+          atual.close(1000, 'substituida');
+        }
         ws.role = 'extension';
         ws.perfil = perfil;
         ws.instanceId = instanceId;
@@ -171,7 +177,7 @@ export class BridgeLink extends EventEmitter {
       if (ws.role === 'extension') this.#enviarAgentes(ws);
       else this.#avisarAgentes();
       ws.on('message', (data) => this.#onHubMessage(ws, data));
-      ws.on('close', () => this.#onHubClose(ws));
+      ws.on('close', (codigo) => this.#onHubClose(ws, codigo));
     });
   }
 
@@ -213,7 +219,16 @@ export class BridgeLink extends EventEmitter {
           error: `extensao do perfil "${perfil}" nao esta conectada — confira browser_status ou troque de perfil`,
         }));
       }
+      this.rotas.set(msg.id, { peer: ws, ext });
       return ext.send(JSON.stringify({ ...msg, clientId: ws.clientId }));
+    }
+
+    // O agente desistiu (prazo ou Esc): a extensao nao despacha o que ainda nao comecou.
+    if (msg.type === 'cancelar' && ws.role === 'peer') {
+      const rota = this.rotas.get(msg.id);
+      this.rotas.delete(msg.id);
+      if (rota?.ext.readyState === WebSocket.OPEN) rota.ext.send(JSON.stringify({ type: 'cancelar', id: msg.id }));
+      return;
     }
 
     if (ws.role !== 'extension') return;
@@ -242,6 +257,7 @@ export class BridgeLink extends EventEmitter {
       if (!msg.clientId || msg.clientId === this.clientId) {
         return msg.type === 'result' ? this.#settle(msg) : this.#prorrogar(msg);
       }
+      if (msg.type === 'result') this.rotas.delete(msg.id);
       const peer = this.peers.get(msg.clientId);
       if (peer?.readyState === WebSocket.OPEN) peer.send(JSON.stringify(msg));
       return;
@@ -255,7 +271,24 @@ export class BridgeLink extends EventEmitter {
     }
   }
 
-  #onHubClose(ws) {
+  /** A extensao caiu ou foi trocada: todo comando que estava com ELA falha na hora, meu ou de outro agente. */
+  #falharDaExtensao(ext) {
+    const motivo = 'a extensao caiu com o comando em andamento: ele PODE ter executado. Releia a pagina antes de repetir';
+    for (const [id, entry] of [...this.pending]) {
+      if (entry.ext !== ext) continue;
+      clearTimeout(entry.timer);
+      this.pending.delete(id);
+      entry.reject(new Error(motivo));
+    }
+    for (const [id, rota] of [...this.rotas]) {
+      if (rota.ext !== ext) continue;
+      this.rotas.delete(id);
+      if (rota.peer.readyState === WebSocket.OPEN) rota.peer.send(JSON.stringify({ type: 'result', id, ok: false, error: motivo }));
+    }
+  }
+
+  #onHubClose(ws, codigo) {
+    if (ws.role === 'extension') this.#falharDaExtensao(ws);
     // So limpa o mapa se esta conexao AINDA e a dona do perfil dela — uma
     // substituicao (mesmo perfil reconectando) ja trocou a entrada do mapa
     // antes de fechar a antiga; sem este confere, o close tardio da conexao
@@ -265,18 +298,26 @@ export class BridgeLink extends EventEmitter {
       this.extensoes.delete(ws.perfil);
       this.emit('extension', this.extensoes.size > 0);
       this.emit('log', `extensao desconectada: perfil "${ws.perfil}"`);
-      this.#failAllPending(`extensao do perfil "${ws.perfil}" desconectada`, ws.perfil);
     }
     if (ws.role === 'peer') {
+      for (const [id, rota] of [...this.rotas]) if (rota.peer === ws) this.rotas.delete(id);
+      // Fechamento atrasado de um agente que ja voltou por outra conexao: a nova e que vale.
+      if (this.peers.get(ws.clientId) !== ws) return;
       this.peers.delete(ws.clientId);
       this.emit('log', `agente saiu: ${ws.clientId}`);
       this.#avisarAgentes();
-      // Sem isto as abas do agente ficam orfas no Chrome. Manda para TODOS os
-      // perfis conectados: o agente pode ter usado mais de um na sessao.
-      for (const ext of this.extensoes.values()) {
-        ext.send(JSON.stringify({
-          type: 'cmd', id: `close:${ws.clientId}`, clientId: ws.clientId, action: 'bridge_close_workspace',
-        }));
+      // Sessao encerrada de verdade (1000): fecha as abas ja. Queda seca: da 10 s para ele voltar, senao uma
+      // engasgada da conexao fechava a pagina em que ele estava trabalhando.
+      if (codigo === 1000) this.#fecharAbasDe(ws.clientId);
+      else setTimeout(() => { if (!this.peers.has(ws.clientId)) this.#fecharAbasDe(ws.clientId); }, 10_000).unref?.();
+    }
+  }
+
+  /** Sem isto as abas do agente que saiu ficam orfas. Vai a TODOS os perfis: ele pode ter usado mais de um. */
+  #fecharAbasDe(clientId) {
+    for (const ext of this.extensoes.values()) {
+      if (ext.readyState === WebSocket.OPEN) {
+        ext.send(JSON.stringify({ type: 'cmd', id: `close:${clientId}`, clientId, action: 'bridge_close_workspace' }));
       }
     }
   }
@@ -389,9 +430,8 @@ export class BridgeLink extends EventEmitter {
    *
    * Nao suspende (devolve `{suspenso:false, motivo}`):
    *  - com comando meu pendente (alguem espera resposta);
-   *  - sendo HUB com agentes conectados: derrubar a porta faz a extensao fechar as
-   *    abas de TODOS os agentes (ws.onclose -> encerrarTodos), inclusive de quem
-   *    esta trabalhando. O hub so solta a porta quando fica sozinho; os peers
+   *  - sendo HUB com agentes conectados: derrubar a porta interrompe quem esta
+   *    trabalhando. O hub so solta a porta quando fica sozinho; os peers
    *    ociosos soltam primeiro (cada um se desliga) e o hub solta na verificacao
    *    seguinte.
    */
@@ -485,15 +525,9 @@ export class BridgeLink extends EventEmitter {
     else entry.reject(new Error(msg.error || 'falha sem mensagem'));
   }
 
-  /**
-   * `perfilFiltro` presente: falha so os comandos pendentes daquele perfil
-   * (queda de UM perfil nao pode arrastar comando pendente do outro). Sem
-   * filtro: falha tudo — usado quando a conexao inteira caiu (peer perdeu o
-   * hub), onde nao ha "outro perfil" para preservar.
-   */
-  #failAllPending(reason, perfilFiltro) {
+  /** A conexao com o hub caiu: tudo o que estava pendente falha. */
+  #failAllPending(reason) {
     for (const [id, entry] of [...this.pending]) {
-      if (perfilFiltro && entry.perfil !== perfilFiltro) continue;
       clearTimeout(entry.timer);
       this.pending.delete(id);
       entry.reject(new Error(reason));
@@ -544,6 +578,12 @@ export class BridgeLink extends EventEmitter {
     return [...this.extensoes.values()][0];
   }
 
+  /** Avisa a extensao que ninguem mais espera este comando. */
+  #cancelar(id, ext) {
+    const para = this.role === 'hub' ? ext : this.upstream;
+    if (para?.readyState === WebSocket.OPEN) para.send(JSON.stringify({ type: 'cancelar', id }));
+  }
+
   /** Executa uma acao no browser (no perfil ativo desta sessao) e devolve o resultado. */
   send(action, args = {}, timeoutMs = DEFAULT_TIMEOUT_MS) {
     const id = `${this.clientId}:${++BridgeLink.seq}`;
@@ -557,8 +597,9 @@ export class BridgeLink extends EventEmitter {
       type: 'cmd', id, clientId: this.clientId, name: this.name, action, args, perfil,
     });
 
+    let ext;
     if (this.role === 'hub') {
-      const ext = this.extensaoDo(perfil);
+      ext = this.extensaoDo(perfil);
       if (!ext) {
         return Promise.reject(new Error(
           `extensao do perfil "${perfil}" nao esta conectada — abra o Chrome daquele perfil e confira `
@@ -576,10 +617,11 @@ export class BridgeLink extends EventEmitter {
     return new Promise((resolve, reject) => {
       const estourar = () => {
         this.pending.delete(id);
+        this.#cancelar(id, ext);
         reject(new Error(`acao "${action}" estourou ${Math.round(timeoutMs / 1000)}s sem resposta`));
       };
       const timer = setTimeout(estourar, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer, perfil, estourar, timeoutMs });
+      this.pending.set(id, { resolve, reject, timer, ext, estourar, timeoutMs });
     });
   }
 }

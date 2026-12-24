@@ -17,8 +17,10 @@ export interface ContextoCapacidade {
   tabId: number;
   ref?: number;
   params: Record<string, never>;
-  /** Usuario ja confirmou uma acao que o freio barrou. */
+  /** O usuario pediu esta acao: o freio deixa passar. */
   confirm: boolean;
+  /** A frase dele, citada pelo agente. */
+  pedido?: string;
   /** A action recebida (`cmd.action`), para o caso de a capacidade precisar saber quem ela e. */
   acao: string;
   /**
@@ -132,6 +134,12 @@ export function nomesQueAlteram(): Set<string> {
 export function nomesDeInput(): Set<string> {
   return new Set([...porNome.values()].filter((c) => c.input === true).map((c) => c.nome));
 }
+
+/**
+ * Abas com um arquivo chegando pela captura do download (Fetch.getResponseBody): ate o corpo terminar, o Chrome
+ * nao responde comando que le a pagina. Quem anota a resposta do clique nao pode esperar por ele.
+ */
+export const abasRecebendoArquivo = new Set<number>();
 
 /** Os ganchos de todos os modulos registrados, na ordem de registro. */
 export function ganchos(): Ganchos[] {

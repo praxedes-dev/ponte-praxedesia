@@ -51,8 +51,6 @@ export interface DepsDeRetry<T> {
   enviar(): Promise<T>;
   /** Reanexa o debugger (e refaz os enables/ganchos). */
   reanexar(): Promise<void>;
-  /** Recarrega a aba e espera ela assentar. So para leitura que travou. */
-  recarregar(): Promise<void>;
   log?(msg: string): void;
 }
 
@@ -94,11 +92,8 @@ export async function enviarComRetry<T>(metodo: string, deps: DepsDeRetry<T>): P
     }
 
     if (classe === 'timeout') {
-      if (leitura) {
-        deps.log?.(`${metodo}: leitura travou (${msg}), recarregando a aba 1 vez`);
-        await deps.recarregar();
-        return tentar();
-      }
+      // Nao recarrega: numa pagina pesada (PJe) isso jogava fora o formulario preenchido, ate na aba do usuario.
+      if (leitura) throw new Error(`${msg} [${metodo}: a leitura travou; nao recarreguei a pagina para nao perder o que esta na tela. Tente de novo em instantes, ou leia um pedaco (seletor, ref)]`);
       throw new Error(`${msg} [${metodo} e comando de acao: pode ter executado — nao repita; releia a tela antes de decidir]`);
     }
 

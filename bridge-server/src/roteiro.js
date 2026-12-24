@@ -55,22 +55,7 @@ export const LEITURA_FINAL_MAX_CHARS_PADRAO = 3000;
 
 export const ROTEIRO_TOOL = {
   name: 'browser_roteiro',
-  description:
-    'Executa VARIOS passos da ponte numa chamada so, conferindo a tela entre eles, e devolve um '
-    + 'relatorio curto. Use em tela repetitiva com receita pronta (Portal OAB, abas do PJe): em vez '
-    + 'de 20 chamadas suas, uma. Para no PRIMEIRO passo que falhar ou cuja conferencia nao bater, e '
-    + 'diz qual, por que e a URL atual — dai voce decide. Normalmente passe `arquivo` (o roteiro JSON '
-    + 'da skill) e `variaveis`; so escreva `passos` na mao para experimentar. Cada passo e '
-    + '{nome, tool, args, conferir?, guardar?, guardar_ref?, tolerar_erro?}: `tool` e o nome de qualquer tool browser_* '
-    + '(passa pelo mesmo freio de sempre); "{{var}}" nos args e trocado pela variavel; `guardar_ref` '
-    + 'pega o [ref] do 1o resultado de um browser_find; `guardar` guarda o retorno; `tolerar_erro` (so com '
-    + 'conferir) deixa a conferencia decidir quando a tool erra; `conferir` e '
-    + '{js, ate_ms?}: expressao JS que tem de devolver true ou {ok:true,...}, repetida ate ate_ms ({parar:true} para na hora). '
-    + 'Laco: {para_cada:"{{lista}}", passos:[...]} com {{item}} e {{indice}}. Decisao: {se:{js, ate_ms?, guardar?}, entao:[passos], senao?:[passos]} '
-    + '(js true ou {ok:true} segue o entao; qualquer outra coisa, o senao; erro no js para o roteiro; so 1 nivel, so no topo; ramos so tem passos simples). PROIBIDO confirm em '
-    + 'qualquer passo: ato irreversivel e chamada separada. Estourou o prazo: o relatorio traz '
-    + 'continuar_de — chame de novo com a_partir_de. Se o prazo estourar DENTRO de um passo de acao, o '
-    + 'relatorio diz "pode ter executado — nao repita": olhe a tela antes de retomar.',
+  description: 'Executa varios passos numa chamada, conferindo a tela entre eles; para no primeiro que falhar e diz qual, por que e a URL. Use em tela repetitiva, com `arquivo` (roteiro da skill) e `variaveis`. Passo: {nome, tool, args, conferir?, guardar?, guardar_ref?, tolerar_erro?}. `tool`: as basicas da ponte (nao aceita flow, gemini, aistudio, midia, youtube, cookies_salvar nem upload_por_clique). "{{var}}" vira a variavel ({{json:var}} = literal JSON). guardar_ref: 1o [ref] de um browser_find. conferir {js, ate_ms?}: repete ate dar true ou {ok:true}; {parar:true} para na hora. tolerar_erro: exige conferir, que decide. Laco: {para_cada:"{{lista}}", passos} com {{item}} e {{indice}}. Decisao, so no topo: {se:{js, ate_ms?}, entao:[passos], senao?:[passos]}. Ato irreversivel: pedido nos args do passo. No fim do prazo devolve continuar_de (use em a_partir_de); se disser "pode ter executado", olhe a tela antes de retomar.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -166,7 +151,7 @@ function validar(passos, caminho = '', ramo = false) {
     if (p.tolerar_erro && !p.conferir) throw new Error(`passo ${onde}: tolerar_erro exige conferir (senao o erro passaria calado)`);
     if (p.tool && PROIBIDAS.has(p.tool)) throw new Error(`passo ${onde}: ${p.tool} nao pode ser usada em roteiro`);
     if (temConfirm(p.args)) {
-      throw new Error(`passo ${onde}: confirm e proibido em roteiro — ato irreversivel e chamada separada, com OK do usuário`);
+      throw new Error(`passo ${onde}: confirm nao vale em roteiro. Se o usuário pediu o ato, use pedido:"<frase dele>" nos args do passo`);
     }
   });
 }
@@ -302,12 +287,8 @@ export async function executarRoteiro(entrada, rodarTool) {
           const leitura = nova && !nova.isError ? nova.content?.map((c) => c.text).filter(Boolean).join('\n') : undefined;
           return parar(i, passo, 'viewport mudou', texto, { continuar_de: i, ...(leitura ? { leitura } : {}) });
         } else if (r.isError) {
-          // Freio da extensao dentro de roteiro: a mensagem dele manda repetir com
-          // confirm, o que o roteiro recusa. Dizer o caminho certo aqui.
           const dica = /\[bloqueado\]/.test(texto ?? '')
-            ? (/aguardando decis[aã]o/i.test(texto ?? '')
-              ? 'DENTRO DE ROTEIRO: o usuário foi avisado no Windows. Espere com browser_decisao, faca este passo como chamada separada e retome com a_partir_de. || '
-              : 'DENTRO DE ROTEIRO: faca este passo como chamada separada, com o OK do usuário, e retome com a_partir_de. || ')
+            ? 'DENTRO DE ROTEIRO: se o usuário pediu isto, ponha pedido:"<frase dele>" nos args DESTE passo e retome com a_partir_de. || '
             : '';
           return parar(i, passo, `${passo.tool} falhou`, `${dica}${texto}`);
         }

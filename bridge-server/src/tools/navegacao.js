@@ -25,7 +25,7 @@ export const TOOLS = [
   },
   {
     name: 'browser_tab_open',
-    description: 'Abre uma aba nova na janela da ponte, deste agente.',
+    description: 'Abre uma aba nova, sua, na janela da ponte. Com url, volta com a pagina carregada.',
     inputSchema: {
       type: 'object',
       properties: { url: { type: 'string', description: 'URL inicial. Padrao: about:blank.' } },
@@ -33,6 +33,7 @@ export const TOOLS = [
     action: 'open_tab',
     build: (i) => ({ params: { url: i.url } }),
     timeout: 90_000,
+    confirmavel: true,
   },
   {
     name: 'browser_tab_switch',

@@ -2,8 +2,8 @@
 
 Deixa o **Claude Code** usar o **seu Chrome de verdade**, aquele que já está aberto e
 logado nas suas contas. O Claude abre abas, lê a página, clica, digita, sobe e baixa
-arquivos, como você faria, sem precisar de senha e sem cair no bloqueio de "navegador
-inseguro" do Google.
+arquivos, como você faria, sem cair no bloqueio de "navegador inseguro" do Google. Onde
+precisa de login, ele entra pelo cofre da ponte, com senha e 2 fatores, sem nunca ver a senha.
 
 O destaque é o **Google Flow**: com quatro ferramentas, o Claude sobe imagem, gera
 imagem ou vídeo, anexa personagem e baixa em 2K, cada uma em **uma chamada só**.
@@ -26,12 +26,41 @@ Ferramentas principais (todas começam com `browser_`):
 |---|---|
 | Abas | `tab_open`, `tab_close`, `tabs_list`, `navigate`, `back` |
 | Ler a página | `read_page`, `find`, `extract`, `screenshot`, `javascript` |
-| Agir | `click`, `type`, `press_key`, `scroll`, `form_fill`, `drag` |
+| Agir | `click`, `hover`, `type`, `press_key`, `scroll`, `form_fill`, `drag` |
+| Entrar em site | `entrar` (cofre de senhas e 2 fatores) |
 | Arquivos | `upload_file`, `upload_por_clique`, `download`, `save_pdf` |
+| Vídeo e imagem | `baixar_midia`, `ler_video` |
 | Esperar | `wait_for_text`, `wait_for_change`, `wait_network` |
 
 Vários agentes podem usar a ponte ao mesmo tempo, **cada um na sua aba**, numa janela
 própria da ponte. A aba em que você está trabalhando nunca é trocada.
+
+Depois de cada clique ou preenchimento a resposta já diz **o que mudou** na página, então o Claude
+não precisa ler a tela inteira de novo.
+
+### 🔑 Cofre de senhas e 2 fatores
+
+No painel lateral da ponte, em **Senhas**, você guarda usuário, senha e o código de 2 fatores
+de cada site. A partir daí:
+
+- o agente chama `browser_entrar` e entra sozinho, inclusive com o código de 6 dígitos;
+- se você quiser, a ponte também entra sozinha quando **você** abre o site;
+- o código de 2 fatores aparece no painel, com botão de copiar, como num aplicativo autenticador;
+- para cadastrar um 2 fatores novo, deixe o QR do site na tela e clique em **Ler o QR code da tela**.
+
+As senhas ficam criptografadas dentro do seu Chrome, não saem do computador, e o agente
+**nunca as vê**: se uma aparecer na página, a ponte apaga da resposta. O login só é preenchido no
+site exato que você cadastrou.
+
+### 🎬 Baixar e "ler" vídeo de qualquer site
+
+- `browser_ler_video`: o Claude **entende** o vídeo. A ponte baixa, transcreve a fala com os tempos e
+  devolve pranchas de quadros. Depois ele pode voltar num trecho ("0:12-0:18") para ver de perto.
+- `browser_baixar_midia`: baixa vídeo, som e imagem em alta. Funciona nas redes sociais e em site que ninguém
+  conhece: se o endereço do vídeo não aparece, a ponte copia o que o player toca, adiantando sem som.
+
+Vídeo com proteção DRM (Netflix e afins) não sai. Precisa de Python, `pip install -U "yt-dlp[default,curl-cffi]" gallery-dl faster-whisper`
+e do [ffmpeg](https://ffmpeg.org). Baixe só o que você tem direito de usar.
 
 ### ⭐ Google Flow em uma chamada
 
@@ -57,16 +86,16 @@ Também tem ferramentas de uma chamada para o **Google AI Studio**
 (`browser_aistudio_gerar`, `browser_aistudio_esperar`; com o Nano Banana 3, imagem até 8K e PNG transparente) e para o site do **Gemini**
 (`browser_gemini_imagem`, `browser_gemini_video`).
 
-### Travas de segurança (ligadas por padrão)
+### Travas (ligadas por padrão)
 
-- **Senha nunca passa pela ponte.** O Claude não digita senha.
-- **Ato irreversível** (pagar, assinar, excluir, enviar) para e pede a sua confirmação
-  numa notificação do Windows.
-- **Site de banco e pagamento**: a ponte não clica em login.
+- **Pediu, passa.** Excluir, assinar, pagar, protocolar ou mexer em site de banco só acontece se
+  você pediu no chat: o Claude repassa a sua frase (`pedido`) e ela fica registrada. O que
+  ninguém pediu continua barrado. Não há notificação para clicar, então funciona com você longe do PC.
+- **Senha digitada não passa pela ponte.** Login é pelo cofre ou pelo gerenciador do Chrome.
 - A aba que **você** está vendo entra em modo **somente leitura**; o Claude só age nela
   se você pedir.
-- Janelas nativas do navegador (alertas, "tem certeza?") chamam você, nunca são
-  respondidas sozinhas.
+- Janelas nativas do navegador ("tem certeza?") nunca são respondidas sozinhas: a ponte conta ao
+  Claude o que está escrito nelas.
 
 ---
 
@@ -131,7 +160,7 @@ Exemplo no Windows: `node "C:/Users/voce/Documentos/ponte/bridge-server/src/inde
 2. Veja o código:
    - Windows: `type %USERPROFILE%\.praxedes-bridge-v6\token`
    - macOS/Linux: `cat ~/.praxedes-bridge-v6/token`
-3. Clique no ícone da ponte no Chrome. Abre um painel lateral: cole o código e salve.
+3. Clique no ícone da ponte no Chrome. Abre um painel lateral: em **Ajustes**, cole o código e salve.
 
 Pronto. Peça de novo e o Claude vai abrir uma janela da ponte e trabalhar nela.
 
@@ -139,8 +168,7 @@ Pronto. Peça de novo e o Claude vai abrir uma janela da ponte e trabalhar nela.
 
 ## Dicas
 
-- **Deixe a janela da ponte de lado, mas não minimizada.** Coberta por outra janela ela
-  funciona; minimizada o Chrome congela a página.
+- A janela da ponte trabalha **minimizada**; não precisa ficar olhando para ela.
 - O Claude só vê o que está logado **no seu Chrome**. Entre no Flow (ou em qualquer site)
   uma vez, normalmente, antes de pedir.
 - Downloads caem na pasta Downloads do Chrome.
@@ -149,7 +177,9 @@ Pronto. Peça de novo e o Claude vai abrir uma janela da ponte e trabalhar nela.
 ## Avisos
 
 - Gerar vídeo no Flow gasta crédito da **sua** conta Google.
-- A ponte **não** contorna captcha nem barreira anti-robô, de propósito.
+- Página de "não sou robô": a ponte espera a verificação que passa sozinha e clica uma vez na
+  caixinha. Desafio de imagem o agente tenta no máximo 3 vezes, olhando a tela como você faria;
+  depois chama você. Nada é mandado para serviço de fora.
 - As funções do Flow, do AI Studio e do Gemini dependem da tela desses sites, que muda
   sem aviso. Se parar de funcionar, abra uma *issue* ou mande a correção.
 
