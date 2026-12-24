@@ -349,6 +349,8 @@ class BridgeClient {
   private janelaRealAte = 0;
 
   private async garantirJanelaDesenhada(tabId: number, ativar = true): Promise<void> {
+    // Arquivo chegando nesta aba: ela so responde quando ele terminar, e medir aqui prendia ate o browser_download_wait.
+    if (abasRecebendoArquivo.has(tabId)) return;
     try {
       // O agente pediu um aparelho (browser_emulate_device): a medida dele manda, nao a de 1280x800.
       if (emulacaoDoAgente.has(tabId)) { this.emuladas.delete(tabId); return; }
@@ -1311,7 +1313,7 @@ class BridgeClient {
         // Ganchos "antes": rodam antes do freio (avaliar faz chamada CDP; um
         // modulo que precise barrar tem de conseguir fazer isso antes dela).
         for (const g of ganchos()) {
-          if (g.antes) await g.antes(ctx);
+          if (g.antes) await (abasRecebendoArquivo.has(ctx.tabId) ? Promise.race([g.antes(ctx), new Promise<void>((ok) => { setTimeout(ok, 250); })]) : g.antes(ctx));
         }
 
         // L5: ref de elemento DENTRO de moldura de outro site (f<n>:<id>). Caminho

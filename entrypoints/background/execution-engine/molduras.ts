@@ -164,6 +164,67 @@ async function origemDaMoldura(tabId: number, s: Sessao, mapa: Map<string, Sessa
   }
 }
 
+/**
+ * Clique de verdade em (x, y) da tela. Se o ponto cai numa moldura de OUTRO site, o clique vai pela sessao da propria
+ * moldura: com a janela da ponte minimizada o Chrome nao leva o clique da pagina para dentro dela, e ele se perdia calado
+ * (medido em 24/12/2026 com Turnstile, reCAPTCHA e hCaptcha).
+ */
+export async function clicarNoPonto(tabId: number, x: number, y: number): Promise<{ moldura: boolean }> {
+  await ligar(tabId).catch(() => {});
+  const mapa = porAba.get(tabId) ?? new Map<string, Sessao>();
+  let alvo: { s: Sessao; x: number; y: number; area: number } | null = null;
+  for (const s of mapa.values()) {
+    const caixa = await caixaDaMoldura(tabId, s, mapa);
+    if (!caixa || x < caixa.x || y < caixa.y || x > caixa.x + caixa.w || y > caixa.y + caixa.h) continue;
+    // A mais de dentro ganha.
+    if (!alvo || caixa.w * caixa.h < alvo.area) alvo = { s, x: x - caixa.x, y: y - caixa.y, area: caixa.w * caixa.h };
+  }
+  const enviar = (tipo: string, clickCount: number) => {
+    const p = { type: tipo, x: alvo ? alvo.x : x, y: alvo ? alvo.y : y, button: tipo === 'mouseMoved' ? 'none' : 'left', buttons: tipo === 'mousePressed' ? 1 : 0, clickCount };
+    if (!alvo) return dm.send(tabId, 'Input.dispatchMouseEvent', p);
+    // Janela minimizada nao tem quadro novo, e o Chrome so confirma o movimento do mouse no proximo quadro: nao espera.
+    return Promise.race([dm.sendSessao(tabId, alvo.s.sessionId, 'Input.dispatchMouseEvent', p).catch(() => null), esperar(350)]);
+  };
+  await enviar('mouseMoved', 0);
+  await esperar(alvo ? 60 : 0);
+  await enviar('mousePressed', 1);
+  await esperar(alvo ? 70 : 0);
+  await enviar('mouseReleased', 1);
+  return { moldura: Boolean(alvo) };
+}
+
+async function caixaDaMoldura(tabId: number, s: Sessao, mapa: Map<string, Sessao>): Promise<{ x: number; y: number; w: number; h: number } | null> {
+  const o = await origemDaMoldura(tabId, s, mapa);
+  if (!o) return null;
+  const t = await dm.sendSessao<{ result?: { value?: [number, number] } }>(tabId, s.sessionId, 'Runtime.evaluate', { expression: '[innerWidth, innerHeight]', returnByValue: true }).catch(() => null);
+  const v = t?.result?.value;
+  return v ? { ...o, w: v[0], h: v[1] } : null;
+}
+
+/**
+ * Caixinha do Turnstile. O Cloudflare a poe numa parte FECHADA da pagina (closed shadow root), que nenhum script le: so o
+ * CDP sabe onde ela esta. Devolve o retangulo na tela, ou null se nao ha uma do tamanho de caixinha.
+ */
+export async function areaDoTurnstile(tabId: number): Promise<{ x: number; y: number; w: number; h: number } | null> {
+  const EH = /^https:\/\/challenges\.cloudflare\.com\//;
+  const medir = async (frameId: string) => {
+    try {
+      await dm.send(tabId, 'DOM.getDocument', { depth: 0 });
+      const dono = await dm.send<{ backendNodeId?: number }>(tabId, 'DOM.getFrameOwner', { frameId });
+      if (!dono?.backendNodeId) return null;
+      const q = (await dm.send<{ model?: { content?: number[] } }>(tabId, 'DOM.getBoxModel', { backendNodeId: dono.backendNodeId }))?.model?.content;
+      if (!q) return null;
+      const a = { x: q[0], y: q[1], w: q[2] - q[0], h: q[5] - q[1] };
+      return a.w >= 130 && a.w <= 420 && a.h >= 50 && a.h <= 170 ? a : null;
+    } catch { return null; }
+  };
+  await ligar(tabId).catch(() => {});
+  const filhas = [...(porAba.get(tabId) ?? new Map<string, Sessao>()).values()].filter((s) => EH.test(s.url) && !s.pai).map((s) => s.targetId);
+  const mesmas = (await framesNoMesmoProcesso(tabId, new Set(filhas)).catch(() => [])).filter((f) => EH.test(f.url)).map((f) => f.frameId);
+  for (const id of [...filhas, ...mesmas]) { const a = await medir(id); if (a) return a; }
+  return null;
+}
+
 /** Seletor dos interativos de moldura. Uma definicao so: a leitura e a acao por ref usam a mesma ordem. */
 export const SEL_MOLDURA = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=textbox],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=combobox],[onclick],[contenteditable=""],[contenteditable=true]';
 

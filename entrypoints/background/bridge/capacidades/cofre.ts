@@ -1,4 +1,4 @@
-import { apagarLogin, entrar, listarLogins, salvarLogin, type NovoLogin } from '../../cofre';
+import { apagarLogin, entrar, importarDaAntiga, listarLogins, salvarLogin, type NovoLogin } from '../../cofre';
 import { siteCasa } from '../../cofre/logica';
 import { COMO_PASSAR, financeiroEstaLiberado, hostFinanceiro, liberarFinanceiro } from '../policy';
 import type { ModuloCapacidades } from './registro';
@@ -39,6 +39,15 @@ export const modulo: ModuloCapacidades = {
       executar: (ctx) => {
         const { id: _ignorado, ...novo } = ctx.params as unknown as NovoLogin;
         return salvarLogin(novo);
+      },
+    },
+    {
+      // Traz os logins da extensao antiga do dono, de extensao para extensao. So os NOMES voltam. `so_ver` nao grava nada.
+      nome: 'cap_cofre_importar_admin',
+      async executar(ctx) {
+        const r = await importarDaAntiga((ctx.params as { so_ver?: boolean }).so_ver === true);
+        const agora = (await listarLogins()).map((l) => ({ nome: l.nome, sites: l.sites, senha: l.temSenha, codigo: l.temCodigo, soCodigo: l.soCodigo === true, auto: l.auto, agente: l.agente }));
+        return { ...r, noCofre: agora };
       },
     },
     {

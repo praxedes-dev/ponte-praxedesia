@@ -18,6 +18,7 @@ import { modulo as hover } from './hover';
 // Cada pedreiro preenche o seu `capacidades` e, se precisar, `ganchos` — sem
 // tocar neste arquivo alem de existir aqui.
 import { modulo as desafio } from './desafio';
+import { modulo as paginaPronta } from './pagina-pronta';
 import { modulo as esperaLogin } from './espera-login';
 import { modulo as auditoria } from './auditoria';
 import { modulo as uploadLote } from './upload-lote';
@@ -75,7 +76,7 @@ export const errosDeRegistro: string[] = [];
 
 for (const modulo of [
   js, formulario, clique, arquivos, rede, emulacao, dialogo, viewportGuarda,
-  desafio, esperaLogin, auditoria, uploadLote, formularioLote, autocomplete, abasFilhas,
+  paginaPronta, desafio, esperaLogin, auditoria, uploadLote, formularioLote, autocomplete, abasFilhas,
   downloadNativo, redeInspecao, historico, ritmo, destaque, assentar, confirmar, mudou,
   screenshotRecorte, consoleModulo, feedback, midia, seletorArquivo, selectNativo, googleDocs, cofre, hover, recibo, consumoPonte,
 ]) {

@@ -1,5 +1,6 @@
 import type { ContextoCapacidade, ModuloCapacidades, Resultado } from './registro';
 import { filhasDesde } from './abas-filhas';
+import { cobridorFechadoDesde } from '../../execution-engine/cdp-tools';
 
 /**
  * C1 (fase 4): recibo em click / type / press_key / navigate. O que a acao CAUSOU, so os
@@ -55,6 +56,8 @@ export const modulo: ModuloCapacidades = {
         const url = await urlDa(ctx.tabId);
         if (url && a.url && url !== a.url) recibo.url = url;
         const dl = downloadsRecentes.filter((d) => d.quando >= a.inicio);
+        const fechado = cobridorFechadoDesde(ctx.tabId, a.inicio);
+        if (fechado) recibo.fechei_antes = fechado;
         if (dl.length) recibo.download = dl.map((d) => d.nome).join(', ') || 'iniciado';
         if (!Object.keys(recibo).length) return r;
         const d = r.data;
