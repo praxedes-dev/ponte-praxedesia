@@ -440,6 +440,63 @@ export async function cdpType(
  * pegar a trava livre precisa fazer isso antes de considerar esta obra
  * fechada (ver o relatorio desta sessao para o roteiro exato).
  */
+/** O que a ponte fechou para o clique passar, por aba: vai no recibo do clique. */
+const cobridores = new Map<number, { quando: number; texto: string }>();
+export function cobridorFechadoDesde(tabId: number, inicio: number): string | null {
+  const c = cobridores.get(tabId);
+  return c && c.quando >= inicio ? c.texto : null;
+}
+
+/**
+ * Aviso, convite ou propaganda por cima do alvo: fecha pelo X, uma vez, e o clique segue. Nunca fecha pergunta
+ * ("tem certeza?"), janela com campo, alerta do sistema nem painel do PJe: ali a janela E o assunto.
+ */
+async function fecharOQueCobre(tabId: number, objectId: string, rect: { x: number; y: number; w: number; h: number }): Promise<boolean> {
+  const achar = `function (x, y) {
+    var topo = document.elementFromPoint(x, y);
+    if (!topo || this.contains(topo) || topo.contains(this)) return null;
+    var limpo = function (s) { return String(s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/\\s+/g, ' ').trim(); };
+    var caixa = null;
+    for (var e = topo; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
+      if (e.contains(this)) break;
+      if (e.matches('dialog,[role=dialog],[aria-modal=true]') || ['fixed', 'sticky', 'absolute'].indexOf(getComputedStyle(e).position) >= 0) caixa = e;
+    }
+    // Fundo escurecido separado da janela: a janela e a irma dele.
+    if (caixa && !caixa.innerText.trim()) {
+      var j = [].slice.call(document.querySelectorAll('dialog[open],[role=dialog],[aria-modal=true],.modal.show,.modal.in')).filter(function (m) { return m.getBoundingClientRect().width > 0; })[0];
+      if (j) caixa = j;
+    }
+    if (!caixa) return null;
+    var texto = limpo(caixa.innerText);
+    if (caixa.closest('[role=alertdialog],[class*=rich-m],[id*=mpnl i],[class*=rf-pp]') || texto.length > 3000) return null;
+    if ([].slice.call(caixa.querySelectorAll('input:not([type=hidden]),textarea,select')).some(function (c) { return c.type === 'password' || (c.type !== 'email' && c.type !== 'checkbox') || c.value && c.type === 'email'; })) return null;
+    if (/tem certeza|confirma|deseja|gostaria de (sair|salvar)|excluir|apagar|descartar|nao salv|assina|pagar|pagamento|protocol|are you sure|unsaved|discard|delete/.test(texto)) return null;
+    var cookie = /cookie/.test(texto);
+    var FECHA = /^(x|×|✕|✖|╳|fechar|close|dismiss|agora nao|nao,? obrigad[oa]|no,? thanks|not now|mais tarde|talvez depois|pular|skip)$/;
+    var ENTENDI = /^(entendi|ok,? entendi|got it|ok)$/;
+    var b = [].slice.call(caixa.querySelectorAll('button,[role=button],a:not([href]),a[href="#"],a[href^=javascript],[class*=close i]')).filter(function (c) {
+      var r = c.getBoundingClientRect();
+      if (r.width < 8 || r.height < 8 || r.width > 320) return false;
+      var n = limpo(c.getAttribute('aria-label') || c.title || c.innerText);
+      return FECHA.test(n) || /^(fechar|close)\\b/.test(n) || (!cookie && ENTENDI.test(n)) || (!n && /close|fechar/i.test(typeof c.className === 'string' ? c.className : ''));
+    })[0];
+    if (!b) return null;
+    var q = b.getBoundingClientRect();
+    return { x: q.left + q.width / 2, y: q.top + q.height / 2, texto: (caixa.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 80) };
+  }`;
+  try {
+    const r = await dm.send<{ result?: { value?: { x: number; y: number; texto: string } | null } }>(tabId, 'Runtime.callFunctionOn', {
+      objectId, functionDeclaration: achar, arguments: [{ value: rect.x + rect.w / 2 }, { value: rect.y + rect.h / 2 }], returnByValue: true,
+    });
+    const v = r?.result?.value;
+    if (!v) return false;
+    await cdpClick(tabId, Math.round(v.x), Math.round(v.y));
+    await new Promise((ok) => { setTimeout(ok, 450); });
+    cobridores.set(tabId, { quando: Date.now(), texto: `o que cobria: "${v.texto}"` });
+    return true;
+  } catch { return false; }
+}
+
 async function pontoPertenceAoElemento(
   tabId: number,
   objectId: string,
@@ -881,7 +938,8 @@ async function resolverEClicarPorRef(tabId: number, backendNodeId: number): Prom
   // `pontoPertenceAoElemento` acima para o porque e o desenho). `checagem.x/y`
   // sai em coordenada LOCAL ao documento do proprio elemento (garantido pela
   // guarda 4c acima: se chegamos aqui, `rect` e mesmo LOCAL).
-  const checagem = await pontoPertenceAoElemento(tabId, objectId, rect);
+  let checagem = await pontoPertenceAoElemento(tabId, objectId, rect);
+  if (!checagem.ok && !checagem.fora && cadeia.profundidade === 0 && await fecharOQueCobre(tabId, objectId, rect)) checagem = await pontoPertenceAoElemento(tabId, objectId, rect);
   if (!checagem.ok && checagem.fora) throw new Error(`ref ${backendNodeId} ${checagem.cobridor}`);
   if (!checagem.ok) {
     throw new Error(
@@ -1351,7 +1409,7 @@ async function getViewport(tabId: number): Promise<{ width: number; height: numb
 export async function resolveTarget(
   tabId: number,
   target: ActionTarget,
-): Promise<{ x: number; y: number } | null> {
+): Promise<{ x: number; y: number; w?: number; h?: number; tag?: string } | null> {
   if (target.strategy === 'coordinates') {
     let { x, y } = { x: target.x!, y: target.y! };
     if (x <= 1 && y <= 1) {
@@ -1469,7 +1527,8 @@ export async function resolveTarget(
         await new Promise((ok) => setTimeout(ok, 60));
         const r = el.getBoundingClientRect();
         if (r.width <= 0 || r.height <= 0) return null;
-        return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        // Tamanho e tag dizem depois QUEM foi achado, mesmo com outra coisa por cima do ponto.
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height, tag: el.tagName };
       };
 
       // S2 (20/10/2026): `exato:true` casa o NOME inteiro (texto, aria-label ou
@@ -1532,7 +1591,7 @@ export async function resolveTarget(
     args: [role, text, placeholder, ariaLabel, target.exato === true],
   });
   const achado = result?.[0]?.result as
-    | { x: number; y: number }
+    | { x: number; y: number; w: number; h: number; tag: string }
     | { ambiguos: string[]; total: number }
     | null
     | undefined;

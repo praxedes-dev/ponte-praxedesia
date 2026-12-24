@@ -180,8 +180,8 @@ Pronto. Peça de novo e o Claude vai abrir uma janela da ponte e trabalhar nela.
 
 - Gerar vídeo no Flow gasta crédito da **sua** conta Google.
 - Página de "não sou robô": a ponte espera a verificação que passa sozinha e clica uma vez na
-  caixinha. Desafio de imagem o agente tenta no máximo 3 vezes, olhando a tela como você faria;
-  depois chama você. Nada é mandado para serviço de fora.
+  caixinha (Turnstile, reCAPTCHA e hCaptcha). Fotos, letras e peça de arrastar o agente tenta no
+  máximo 3 vezes, olhando a tela como você faria; depois chama você. Nada vai para serviço de fora.
 - As funções do Flow, do AI Studio e do Gemini dependem da tela desses sites, que muda
   sem aviso. Se parar de funcionar, abra uma *issue* ou mande a correção.
 

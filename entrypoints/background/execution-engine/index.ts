@@ -1001,7 +1001,7 @@ export async function resolverAlvoDaAcao(acao: AcaoComAlvo, tabId: number): Prom
   } else {
     // Semântico e coordenada terminam no mesmo lugar: um PONTO, e o nó que o
     // CDP diz estar nele.
-    let coords: { x: number; y: number } | null;
+    let coords: { x: number; y: number; w?: number; h?: number; tag?: string } | null;
     if (origem.tipo === 'semantico') {
       como = 'semantico';
       try {
@@ -1072,14 +1072,27 @@ export async function resolverAlvoDaAcao(acao: AcaoComAlvo, tabId: number): Prom
   return montarAlvo(acao, tabId, como, backendNodeId, objectId, ponto);
 }
 
-/** Quem esta no ponto, segundo `document.elementFromPoint` (viewport do topo), lido em mundo isolado. */
-async function noNoPontoPeloDom(tabId: number, ponto: { x: number; y: number }): Promise<number | undefined> {
+/**
+ * Quem esta no ponto, segundo `document.elementFromPoint` (viewport do topo), lido em mundo isolado. Se `ponto` traz o
+ * tamanho e a tag do elemento ACHADO e quem esta por cima nao tem parentesco com ele, devolve o achado: devolver o de
+ * cima fazia o clique por texto cair no modal que cobria o botao e responder "ok" (24/12/2026).
+ */
+async function noNoPontoPeloDom(tabId: number, ponto: { x: number; y: number; w?: number; h?: number; tag?: string }): Promise<number | undefined> {
   try {
     const { frameTree } = await dm.send<{ frameTree: { frame: { id: string } } }>(tabId, 'Page.getFrameTree');
     const { executionContextId } = await dm.send<{ executionContextId: number }>(tabId, 'Page.createIsolatedWorld', { frameId: frameTree.frame.id });
     const ev = await dm.send<{ result?: { objectId?: string } }>(tabId, 'Runtime.evaluate', {
       contextId: executionContextId,
-      expression: `document.elementFromPoint(${Math.round(ponto.x)}, ${Math.round(ponto.y)})`,
+      expression: `(function(x, y, a){
+        var topo = document.elementFromPoint(x, y);
+        if (!topo || !a) return topo;
+        var achado = document.elementsFromPoint(x, y).filter(function(e){
+          if (e.tagName !== a.tag) return false;
+          var r = e.getBoundingClientRect();
+          return Math.abs(r.width - a.w) < 1.5 && Math.abs(r.height - a.h) < 1.5 && Math.abs(r.x + r.width / 2 - a.x) < 1.5 && Math.abs(r.y + r.height / 2 - a.y) < 1.5;
+        })[0];
+        return !achado || achado === topo || achado.contains(topo) || topo.contains(achado) ? topo : achado;
+      })(${Math.round(ponto.x)}, ${Math.round(ponto.y)}, ${JSON.stringify(ponto.tag ? { x: ponto.x, y: ponto.y, w: ponto.w, h: ponto.h, tag: ponto.tag } : null)})`,
     });
     const oid = ev?.result?.objectId;
     if (!oid) return undefined;

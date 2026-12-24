@@ -1,5 +1,5 @@
 import { debuggerManager as dm } from '../../debugger-manager';
-import { cdpClick } from '../../execution-engine/cdp-tools';
+import { clicarNoPonto } from '../../execution-engine/molduras';
 import { resolverAlvoDaAcao } from '../../execution-engine';
 import { avaliar } from '../policy';
 import type { ModuloCapacidades } from './registro';
@@ -70,7 +70,7 @@ export const modulo: ModuloCapacidades = {
           }
         }
 
-        await cdpClick(tabId, p.x, p.y);
+        await clicarNoPonto(tabId, p.x, p.y);
         if (moldura) {
           return `clique ENVIADO a (${p.x}, ${p.y}), mas o ponto cai DENTRO de um iframe de outro site `
             + `(${moldura}). O clique chega la dentro, mas a ponte nao confere o EFEITO: NAO conte como `

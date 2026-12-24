@@ -1,5 +1,5 @@
 import { debuggerManager as dm } from '../../debugger-manager';
-import { cdpClick } from '../../execution-engine/cdp-tools';
+import { areaDoTurnstile, clicarNoPonto } from '../../execution-engine/molduras';
 import { avisarEspera } from '../../painel/avisos';
 import type { ContextoCapacidade, ModuloCapacidades, Resultado } from './registro';
 
@@ -8,7 +8,8 @@ import type { ContextoCapacidade, ModuloCapacidades, Resultado } from './registr
  * ele pediu; a ponte faz o que ele faria antes de desistir (pedido dele, 24/12/2026):
  *   1. espera a verificacao que passa sozinha (Cloudflare e parecidas), ate 15 s;
  *   2. clica UMA vez na caixinha, se houver, e espera de novo;
- *   3. sobrou desafio de imagem: devolve ao agente, que olha e tenta com clique normal, no maximo 3 vezes;
+ *   3. sobrou desafio (fotos, letras, arrastar, quebra-cabeca): devolve ao agente com o recorte certo para olhar e a
+ *      ferramenta certa para responder, no maximo 3 vezes;
  *   4. dai em diante, o agente mostra a tela ao dono no chat.
  * Nada sai para servico de fora. Bloqueio de verdade ("access denied") nao tem o que resolver: para na hora.
  *
@@ -22,7 +23,10 @@ interface Deteccao {
   campo: boolean;
   /** Ponto da caixinha, em pixels CSS da janela. */
   caixa: { x: number; y: number } | null;
-  imagem: boolean;
+  /** O que o agente tem de fazer olhando, e onde esta na tela. */
+  tarefa: { tipo: 'fotos' | 'letras' | 'arrastar' | 'quebra-cabeca'; area: { x: number; y: number; w: number; h: number } } | null;
+  /** Ha um Turnstile sem resposta e a caixinha dele nao aparece para o script (parte fechada da pagina). */
+  escondido: boolean;
 }
 
 const ACOES_MONITORADAS = new Set(['navigate', 'open_tab', 'read_page', 'extract', 'click', 'cap_click_xy']);
@@ -34,7 +38,7 @@ const MAX_TENTATIVAS = 3;
 export const FUNC_DETECCAO = `
   function () {
     var b = document.body, titulo = (document.title || '').trim();
-    var vazio = { url: location.href, pagina: null, bloqueio: null, campo: false, caixa: null, imagem: false };
+    var vazio = { url: location.href, pagina: null, bloqueio: null, campo: false, caixa: null, tarefa: null, escondido: false };
     if (!b) return vazio;
     var texto = (b.innerText || '').replace(/\\s+/g, ' ').slice(0, 4000);
     var curta = b.querySelectorAll('*').length < 400 && texto.length < 1500;
@@ -47,14 +51,35 @@ export const FUNC_DETECCAO = `
       var tipo = /challenges\\.cloudflare\\.com/.test(src) ? 'turnstile'
         : /recaptcha\\/(api2|enterprise)\\/anchor/.test(src) ? 'recaptcha'
         : /recaptcha\\/(api2|enterprise)\\/bframe/.test(src) ? 'recaptcha-imagem'
-        : /hcaptcha\\.com/.test(src) ? (/frame=challenge/.test(src) ? 'hcaptcha-imagem' : 'hcaptcha') : null;
+        : /hcaptcha\\.com/.test(src) ? (/frame=challenge/.test(src) ? 'hcaptcha-imagem' : 'hcaptcha')
+        : /arkoselabs\\.com|funcaptcha\\.com/.test(src) ? 'quebra' : /geetest\\.com/.test(src) ? 'arrastar' : /captcha-delivery\\.com/.test(src) ? 'arrastar' : null;
       var vis = f.checkVisibility ? f.checkVisibility({ visibilityProperty: true, opacityProperty: true }) : r.width > 0;
       return { tipo: tipo, src: src, r: r, vis: vis && r.width > 30 && r.height > 30 && r.bottom > 0 && r.right > 0 };
     }).filter(function (m) { return m.tipo && m.vis && m.src.indexOf('size=invisible') < 0; });
-    var imagem = molduras.some(function (m) { return /imagem$/.test(m.tipo) && m.r.width > 150 && m.r.height > 150; });
+    var area = function (r) { var x = Math.max(0, Math.floor(r.left)), y = Math.max(0, Math.floor(r.top)); return { x: x, y: y, w: Math.min(innerWidth, Math.ceil(r.right)) - x, h: Math.min(innerHeight, Math.ceil(r.bottom)) - y }; };
+    var tarefa = null;
+    molduras.forEach(function (m) {
+      if (tarefa || m.r.width < 150 || m.r.height < 100) return;
+      if (/imagem$/.test(m.tipo)) tarefa = { tipo: 'fotos', area: area(m.r) };
+      else if (m.tipo === 'quebra') tarefa = { tipo: 'quebra-cabeca', area: area(m.r) };
+      else if (m.tipo === 'arrastar') tarefa = { tipo: 'arrastar', area: area(m.r) };
+    });
+    var vendo = function (e) { var r = e.getBoundingClientRect(); return r.width > 40 && r.height > 14 && r.bottom > 0 && r.top < innerHeight && (!e.checkVisibility || e.checkVisibility({ visibilityProperty: true, opacityProperty: true })); };
+    if (!tarefa) {
+      var desliza = [].slice.call(document.querySelectorAll('.geetest_panel,.geetest_slider,.geetest_box,[class*="slide" i][class*="captcha" i],[id*="slide" i][id*="captcha" i],[class*="slider-captcha" i],#px-captcha')).filter(vendo)[0];
+      if (desliza) tarefa = { tipo: 'arrastar', area: area(desliza.getBoundingClientRect()) };
+    }
+    if (!tarefa) {
+      // Imagem com letras (PJe, Receita, tribunais): <img> ou <canvas> que se chama captcha, com um campo de texto na pagina.
+      var letras = [].slice.call(document.querySelectorAll('img,canvas')).filter(function (e) {
+        var r = e.getBoundingClientRect();
+        return /captcha/i.test((e.getAttribute('src') || '').slice(0, 300) + ' ' + e.id + ' ' + e.className + ' ' + (e.getAttribute('alt') || '')) && vendo(e) && r.width <= 600 && r.height <= 260;
+      })[0];
+      if (letras && tem('input:not([type]),input[type=text],input[type=tel],input[type=number]')) tarefa = { tipo: 'letras', area: area(letras.getBoundingClientRect()) };
+    }
     var caixa = null;
-    if (!imagem) molduras.forEach(function (m) {
-      if (caixa || /imagem$/.test(m.tipo) || passou[m.tipo]) return;
+    if (!tarefa) molduras.forEach(function (m) {
+      if (caixa || !/^(turnstile|recaptcha|hcaptcha)$/.test(m.tipo) || passou[m.tipo]) return;
       if (m.r.width < 200 || m.r.width > 420 || m.r.height < 50 || m.r.height > 110) return;
       if (m.r.left < 0 || m.r.top < 0 || m.r.right > innerWidth || m.r.bottom > innerHeight) return;
       caixa = { x: Math.round(m.r.left + 28), y: Math.round(m.r.top + m.r.height / 2) };
@@ -72,14 +97,15 @@ export const FUNC_DETECCAO = `
       else if (tem('#challenge-running, #challenge-form, #challenge-stage, .cf-browser-verification, #cf-chl-widget') && b.querySelectorAll('*').length < 60) pagina = 'verificacao da Cloudflare';
       else if (/Verificação automática em andamento|Verifying you are human|suspeita de acesso via robô/i.test(texto)) pagina = 'aviso de verificacao no texto';
       else if (curta && tem('iframe[src*="captcha-delivery.com"], #px-captcha, #sec-if-cpt-container, #captcha-container')) pagina = 'verificacao de acesso';
-      else if (curta && molduras.length && texto.length < 400) pagina = 'a pagina so tem o captcha';
+      else if (curta && molduras.length && texto.length < 400 && ![].slice.call(document.querySelectorAll('input:not([type=hidden]):not([type=submit]),textarea,select')).some(function (e) { return e.getBoundingClientRect().width > 20; })) pagina = 'a pagina so tem o captcha';
     }
     // O lugar do captcha conta mesmo antes de a caixinha carregar (script lento).
     var lugar = [['.g-recaptcha', 'recaptcha'], ['.h-captcha', 'hcaptcha'], ['.cf-turnstile', 'turnstile']].some(function (p) {
       return !passou[p[1]] && [].slice.call(document.querySelectorAll(p[0])).some(function (e) { return e.getAttribute('data-size') !== 'invisible' && (!e.checkVisibility || e.checkVisibility()); });
     });
-    var campo = !pagina && !bloqueio && (lugar || molduras.some(function (m) { return !/imagem$/.test(m.tipo) && !passou[m.tipo]; }));
-    return { url: location.href, pagina: pagina, bloqueio: bloqueio, campo: campo || (!pagina && imagem), caixa: caixa, imagem: imagem };
+    var campo = !pagina && !bloqueio && (lugar || molduras.some(function (m) { return /^(turnstile|recaptcha|hcaptcha)$/.test(m.tipo) && !passou[m.tipo]; }));
+    var escondido = !passou.turnstile && !caixa && !tarefa && (tem('[name="cf-turnstile-response"]') || tem('.cf-turnstile'));
+    return { url: location.href, pagina: pagina, bloqueio: bloqueio, campo: campo || escondido && !pagina || (!pagina && !!tarefa), caixa: caixa, tarefa: tarefa, escondido: escondido };
   }
 `;
 
@@ -92,7 +118,12 @@ async function detectar(tabId: number): Promise<Deteccao | null> {
     dormir(3_000).then(() => null),
   ]);
   if (res?.exceptionDetails) throw new Error(`[desafio] deteccao falhou na pagina: ${res.exceptionDetails.text}`);
-  return res?.result?.value ?? null;
+  const d = res?.result?.value ?? null;
+  if (d && !d.caixa && !d.tarefa && (d.escondido || d.pagina)) {
+    const a = await Promise.race([areaDoTurnstile(tabId), dormir(2_500).then(() => null)]);
+    if (a) d.caixa = { x: Math.round(a.x + 28), y: Math.round(a.y + Math.min(a.h / 2, 33)) };
+  }
+  return d;
 }
 
 const dormir = (ms: number) => new Promise<void>((r) => { setTimeout(r, ms); });
@@ -112,14 +143,25 @@ async function esperarSair(tabId: number, prazoMs: number, saiu: (d: Deteccao) =
 const tentativas = new Map<number, { host: string; n: number }>();
 /** Caixinha ja clicada nesta URL: um clique so, para nao virar insistencia. */
 const caixaClicada = new Map<number, string>();
-try { chrome.tabs.onRemoved.addListener((id) => { tentativas.delete(id); caixaClicada.delete(id); }); } catch { /* teste */ }
+/** Formulario em que ja esperei o captcha passar sozinho: uma vez por endereco. */
+const esperouCampo = new Map<number, string>();
+try { chrome.tabs.onRemoved.addListener((id) => { tentativas.delete(id); caixaClicada.delete(id); esperouCampo.delete(id); }); } catch { /* teste */ }
 
 const hostDe = (url: string) => { try { return new URL(url).host; } catch { return url; } };
 
-export function instrucaoDoDesafio(n: number, imagem: boolean): string {
+/** Como olhar e como responder cada desafio. O recorte ampliado custa menos e se le melhor que a tela inteira. */
+export function instrucaoDaTarefa(t: NonNullable<Deteccao['tarefa']>): string {
+  const olhar = `olhe com browser_screenshot {regiao:${JSON.stringify({ ...t.area, tela: true })}, escala:2}`;
+  if (t.tipo === 'letras') return `${olhar}, leia as letras e digite no campo delas com browser_type (se nao der para ler, clique em trocar a imagem)`;
+  if (t.tipo === 'arrastar') return `${olhar}, ache a peca e o encaixe e use browser_drag da peca ate o encaixe, em pixels da tela`;
+  if (t.tipo === 'quebra-cabeca') return `${olhar} e responda com browser_click {x,y} na propria moldura`;
+  return `${olhar}, clique nas fotos pedidas com browser_click {x,y}, uma por vez, e depois em Verificar`;
+}
+
+export function instrucaoDoDesafio(n: number, tarefa: Deteccao['tarefa']): string {
   if (n > MAX_TENTATIVAS) return `Ja foram ${MAX_TENTATIVAS} tentativas: pare, mostre o browser_screenshot ao usuario no chat e espere ele resolver.`;
-  return imagem
-    ? `Olhe o desafio com browser_screenshot e resolva com browser_click {x,y} (tentativa ${n} de ${MAX_TENTATIVAS}); depois releia a pagina. Se nao passar, mostre o print ao usuario no chat.`
+  return tarefa
+    ? `Para resolver: ${instrucaoDaTarefa(tarefa)} (tentativa ${n} de ${MAX_TENTATIVAS}); depois releia a pagina. Se nao passar, mostre o print ao usuario no chat.`
     : `Ja esperei e cliquei na caixinha quando havia uma. Releia em alguns segundos (tentativa ${n} de ${MAX_TENTATIVAS}); se continuar, mostre o browser_screenshot ao usuario no chat.`;
 }
 
@@ -131,7 +173,7 @@ async function depois(ctx: ContextoCapacidade, r: Resultado): Promise<Resultado>
   const clicarNaCaixa = async (): Promise<boolean> => {
     if (!d?.caixa || ctx.emSomenteLeitura || caixaClicada.get(ctx.tabId) === d.url) return false;
     caixaClicada.set(ctx.tabId, d.url);
-    await cdpClick(ctx.tabId, d.caixa.x, d.caixa.y);
+    await clicarNoPonto(ctx.tabId, d.caixa.x, d.caixa.y);
     return true;
   };
 
@@ -157,13 +199,19 @@ async function depois(ctx: ContextoCapacidade, r: Resultado): Promise<Resultado>
     const n = antes?.host === host ? antes.n + 1 : 1;
     tentativas.set(ctx.tabId, { host, n });
     if (n > MAX_TENTATIVAS) void avisarEspera(ctx.tabId, 'captcha para resolver');
-    return { ok: false, error: `[desafio] ${d.url} esta numa verificacao de acesso (${d.pagina}), isto NAO e o conteudo pedido. ${instrucaoDoDesafio(n, d.imagem)} Tribunal (SCON, eSAJ): uma abertura por vez.` };
+    return { ok: false, error: `[desafio] ${d.url} esta numa verificacao de acesso (${d.pagina}), isto NAO e o conteudo pedido. ${instrucaoDoDesafio(n, d.tarefa)} Tribunal (SCON, eSAJ): uma abertura por vez.` };
   }
   tentativas.delete(ctx.tabId);
+  // O Turnstile costuma passar sozinho em 1 a 3 s, e clicar cedo parece robo: da esse tempo antes de falar dele.
+  if (d.campo && !d.tarefa && (d.escondido || d.caixa) && esperouCampo.get(ctx.tabId) !== d.url) {
+    esperouCampo.set(ctx.tabId, d.url);
+    const antes = d;
+    d = await esperarSair(ctx.tabId, 3_000, (x) => !x.campo) ?? antes;
+  }
   if (!d.campo) return r;
 
-  const aviso = d.imagem
-    ? `esta pagina abriu um desafio de imagem do captcha. ${instrucaoDoDesafio(1, true)}`
+  const aviso = d.tarefa
+    ? `esta pagina tem um captcha de ${d.tarefa.tipo}. ${instrucaoDoDesafio(1, d.tarefa)}${d.tarefa.tipo === 'letras' ? ' Preencha o resto do formulario antes: a imagem vence.' : ''}`
     : 'este formulario tem captcha: preencha de verdade (browser_type modo teclado) e, por ultimo, clique na caixinha '
       + `"nao sou robo"${d.caixa ? ` com browser_click {x:${d.caixa.x}, y:${d.caixa.y}}` : ''}. Preencher por JS faz o captcha barrar.`;
   if (ctx.acao === 'extract') return { ...r, data: `[aviso] ${aviso}\n${typeof r.data === 'string' ? r.data : ''}` };

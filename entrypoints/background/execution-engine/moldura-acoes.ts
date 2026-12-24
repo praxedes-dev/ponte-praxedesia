@@ -1,10 +1,10 @@
 import { debuggerManager as dm } from '../debugger-manager';
-import { cdpClick } from './cdp-tools';
 import { aguardarEstavel } from './espera-estavel';
 import type { AlvoResolvido } from './index';
 import {
   DESCREVE_JS, SEL_MOLDURA, avaliarNaSessao, origemDaSessao, resolverRefMoldura,
   type DescricaoMoldura, type RefMoldura,
+  clicarNoPonto,
 } from './molduras';
 
 /**
@@ -119,7 +119,7 @@ export async function cliqueNaMoldura(tabId: number, e: RefMoldura): Promise<{ x
   const t = topo?.result?.value;
   if (!t?.dentro) throw new Error(`ref ${e.ref}: o elemento esta fora da janela da aba (${Math.round(x)},${Math.round(y)}). Role a pagina ate a moldura e releia.`);
   if (t.tag !== 'IFRAME') throw new Error(`ref ${e.ref}: clique recusado, a moldura esta coberta por <${t.tag.toLowerCase()}> na pagina principal.`);
-  await cdpClick(tabId, x, y);
+  await clicarNoPonto(tabId, x, y);
   return { x: Math.round(x), y: Math.round(y) };
 }
 

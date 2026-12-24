@@ -406,7 +406,7 @@ interface Exportado {
 const antigaLigada = async (): Promise<boolean> => ANTIGA !== '' && (await chrome.runtime.sendMessage(ANTIGA, { tipo: 'ponte-oi' }).catch(() => null)) === true;
 
 /** Traz os logins da extensao "PJe - login automatico". Direto de extensao para extensao: nada passa por arquivo nem agente. */
-async function importarDaAntiga(): Promise<{ trazidos: string[]; pulados: string[] }> {
+export async function importarDaAntiga(soVer = false): Promise<{ trazidos: string[]; pulados: string[] }> {
   const e = await chrome.runtime.sendMessage(ANTIGA, { tipo: 'ponte-exportar' }).catch(() => null) as Exportado | null;
   if (!e) throw new Error('a extensao "PJe - login automatico" nao respondeu. Ligue e recarregue ela em chrome://extensions e tente de novo');
   const novos: NovoLogin[] = [];
@@ -425,6 +425,7 @@ async function importarDaAntiga(): Promise<{ trazidos: string[]; pulados: string
   }
   const trazidos: string[] = [];
   const pulados: string[] = [];
+  if (soVer) return { trazidos: novos.map((n) => `${n.nome}${n.totp ? ' (codigo)' : ''}${n.senha ? ' (senha)' : ''}`), pulados };
   for (const n of novos) {
     try { await salvarLogin(n); trazidos.push(n.nome); } catch (err) { pulados.push(`${n.nome} (${err instanceof Error ? err.message : err})`); }
   }
