@@ -15,22 +15,7 @@ import { existsSync } from 'node:fs';
 export const TOOLS = [
   {
     name: 'browser_upload_batch',
-    description:
-      'Anexa uma lista de arquivos a um campo de upload MULTIPLO (Dropzone do PJe), em lotes, '
-      + 'REACHANDO o input a cada lote — a ref antiga expira e reusa-la devolve "sucesso" sem anexar '
-      + 'nada (foi assim que sumiram 9 de 47 documentos num protocolo real, um deles o RG do '
-      + 'cliente). Confere a lista REAL da pagina apos cada lote, nome a nome e na ordem, e PARA no '
-      + 'primeiro lote que perder algum — nunca devolve sucesso com relatorio parcial escondido. '
-      + 'Isto so confere que o arquivo ENTROU na lista; o TIPO de cada anexo e o que grava no '
-      + 'servidor do PJe — aplique com browser_form_fill/browser_form_input e so entao confira com '
-      + 'browser_upload_verify antes de assinar. Os seletores padrao (.dz-preview etc.) sao do '
-      + 'DROPZONE DO PJe -- em outro site (ex.: Portal OAB, Angular) "nao apareceu na lista" com os '
-      + 'seletores padrao NAO PROVA falha, so que o seletor nao bate; nesse caso a resposta traz '
-      + 'aviso_seletor_padrao e voce deve repetir passando seletor_item/seletor_nome do DOM real do site. '
-      + 'INPUT DE ARQUIVO UNICO (sem "multiple": documento principal do PJe, PDF do Portal OAB): '
-      + 'nao ha lista para conferir, entao a tool entrega o arquivo e devolve '
-      + 'SUCESSO com lista:"inexistente" e entraram:null -- nao e falha; quem prova que o site aceitou '
-      + 'e a propria tela (nome do arquivo, barra 100%, botao habilitado). Nao espera o timeout a toa.',
+    description: 'Anexa arquivos em lotes num campo de upload, reachando o input a cada lote, e confere nome a nome na lista da pagina (seletores padrao: Dropzone do PJe). Para no primeiro lote que perder arquivo. Prova que ENTROU na lista, nao o tipo: no PJe aplique o tipo e confira com browser_upload_verify antes de assinar. Outro site: passe conferir_lista:false, ou seletor_item/seletor_nome; "nao apareceu" com seletor padrao nao prova falha. Input de arquivo unico volta com lista:"inexistente": confira na tela.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -117,14 +102,7 @@ export const TOOLS = [
   },
   {
     name: 'browser_upload_verify',
-    description:
-      'Confere o check verde de cada anexo pela OPACITY do marcador de sucesso do Dropzone — nunca '
-      + 'pelo <select> de tipo (que MENTE: arquivo sem tipo aplicado "nao existe" no servidor mesmo '
-      + 'aparecendo na tela) nem por offsetParent/visibilidade (o marcador de erro convive no mesmo '
-      + 'lugar e tambem passa nisso). Nao altera a pagina. Os seletores padrao sao do DROPZONE DO PJe '
-      + '-- em outro site (ex.: Portal OAB) 0 itens encontrados com o seletor padrao NAO PROVA que o '
-      + 'upload falhou, so que o seletor nao bate: a tool erra explicando isso em vez de devolver uma '
-      + 'lista vazia muda; passe seletor_item/seletor_ok/seletor_nome do DOM real do site nesse caso.',
+    description: 'Confere no PJe o check verde de cada anexo (opacity do marcador do Dropzone). Nao confie no <select> de tipo: ele aparece preenchido mesmo quando o servidor nao gravou. So le. Em outro site passe seletor_item/seletor_ok/seletor_nome.',
     inputSchema: {
       type: 'object',
       properties: {

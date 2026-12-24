@@ -6,7 +6,6 @@ import {
   type Resolucao,
 } from '../execution-engine';
 import { normaliseKey, teclaImprimivel, MODIFICADOR_DE_COMANDO } from '../execution-engine/cdp-tools';
-import { aplicarDecisao } from '../painel/decisao-runtime';
 
 /**
  * Freio da ponte.
@@ -17,9 +16,10 @@ import { aplicarDecisao } from '../painel/decisao-runtime';
  * deixa passar "bb.com.br".
  *
  * Aqui a decisao e por hostname de verdade e pelo elemento real, lido do DOM
- * antes da acao. Quando algo exige confirmacao, a ponte devolve ERRO ao agente
- * com o motivo, e o agente repete com `confirm: true` depois de perguntar ao
- * usuario. Modal no side panel nao serve: ninguem esta olhando para ele.
+ * antes da acao. Quando algo pode ser irreversivel, a ponte devolve ERRO ao agente
+ * com o motivo. Se o usuario PEDIU aquilo no chat, o agente repete com `pedido`
+ * (a frase dele) e passa; se nao pediu, o agente pergunta no chat. Nada espera
+ * clique em notificacao do Windows: o usuario pode estar longe do PC (24/12/2026).
  *
  * OBRA 25 (06/09/2026) — este arquivo NAO resolve mais alvo nenhum. Quem
  * resolve e `resolverAlvoDaAcao` (execution-engine/index.ts), UMA vez por
@@ -36,11 +36,30 @@ export interface Veredito {
   /** true quando `confirm: true` resolve; false quando e proibido de todo jeito. */
   confirmavel?: boolean;
   motivo?: string;
-  /** v6.1 (f): o usuario foi avisado por notificacao com botoes; o agente espera com browser_decisao. */
-  decisaoId?: string;
 }
 
 const LIBERADO: Veredito = { permitido: true };
+
+/** Como o agente segue depois de uma barrada confirmavel. `confirm: true` fica para servidor MCP antigo. */
+export const COMO_PASSAR = 'Se o usuário PEDIU isto no chat (ou a tarefa que ele deu inclui isto), repita a MESMA '
+  + 'chamada com pedido:"<a frase dele>" (servidor antigo: confirm:true) e ela passa. Se ele nao pediu, nao faca: '
+  + 'pergunte no chat.';
+
+/**
+ * Site financeiro liberado por um pedido do usuario: vale para AQUELA aba e AQUELE host por 15 min, para um
+ * formulario de dez campos nao exigir o pedido dez vezes. So solta as regras 2 e 3 (estar no site); botao de
+ * pagar/transferir continua pedindo o proprio `pedido` (regra 4). So memoria: o service worker dormiu, pede de novo.
+ */
+const LIBERACAO_FINANCEIRA_MS = 15 * 60_000;
+const financeiroLiberado = new Map<string, number>();
+const chaveFinanceira = (tabId: number, host: string) => `${tabId}|${host}`;
+export function liberarFinanceiro(tabId: number, host: string, agora = Date.now()): void {
+  for (const [k, ate] of financeiroLiberado) if (ate < agora) financeiroLiberado.delete(k);
+  financeiroLiberado.set(chaveFinanceira(tabId, host), agora + LIBERACAO_FINANCEIRA_MS);
+}
+export function financeiroEstaLiberado(tabId: number, host: string, agora = Date.now()): boolean {
+  return (financeiroLiberado.get(chaveFinanceira(tabId, host)) ?? 0) >= agora;
+}
 
 /** Bancos, meios de pagamento e corretoras. Casa por sufixo de hostname. */
 const HOSTS_FINANCEIROS = [
@@ -60,13 +79,9 @@ const HOSTS_FINANCEIROS = [
  */
 export const TEXTOS_INOFENSIVOS = [
   'remover plano de fundo', 'remover fundo', 'remove background', 'background_replace',
+  // So abrem uma tela de escolha (Google Cloud) ou soltam a maquina do Colab.
+  'adicionar ou remover', 'add or remove', 'desconectar e excluir ambiente de execucao',
 ];
-
-export function semInofensivos(texto: string): string {
-  let t = texto.toLowerCase();
-  for (const f of TEXTOS_INOFENSIVOS) t = t.split(f).join(' ');
-  return t;
-}
 
 export const TEXTOS_DESTRUTIVOS = [
   'excluir', 'exclusao', 'deletar', 'delete', 'remover', 'remove', 'apagar',
@@ -74,6 +89,22 @@ export const TEXTOS_DESTRUTIVOS = [
   'comprar', 'buy now', 'finalizar compra', 'pagar', 'transferir', 'enviar pix',
   'confirmar pagamento', 'assinar', 'protocolar', 'peticionar', 'enviar peticao',
 ];
+
+/** Minusculas, sem acento, espacos simples. A MESMA conta roda dentro da pagina no guarda do JS (js.ts). */
+const normalizar = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
+
+/**
+ * O texto diz um ato irreversivel? Casa PALAVRA inteira ("pagar" nao casa em "propagar") e so em texto com cara
+ * de rotulo: a linha de conversa do WhatsApp "...vou montar o processo e te mandar pagar..." era barrada como se
+ * fosse botao (medido em 24/12/2026: 8 das barradas de um mes).
+ */
+export const TAMANHO_MAXIMO_DE_ROTULO = 80;
+export function gatilhoNoTexto(texto: string): string | undefined {
+  let t = normalizar(texto);
+  if (t.length > TAMANHO_MAXIMO_DE_ROTULO) return undefined;
+  for (const f of TEXTOS_INOFENSIVOS) t = t.split(f).join(' ');
+  return TEXTOS_DESTRUTIVOS.find((g) => new RegExp(`(^|[^a-z0-9])${g}($|[^a-z0-9])`).test(t));
+}
 
 /**
  * Acoes que despacham input e por isso podem causar efeito na pagina (regra 3).
@@ -204,20 +235,22 @@ function pressKeyAtiva(key: string, modifiersParam: string[] | undefined, d: Des
  * nunca a posicao na tela ou a cor.
  */
 function cliqueEhIrreversivel(d: DescritorDeElemento): { gatilho: string; textoExibido: string } | null {
-  const candidatos = [d.texto, d.ariaLabel].filter((c): c is string => Boolean(c && c.trim()));
-  const gatilho = candidatos.reduce<string | undefined>(
-    (achado, c) => achado ?? TEXTOS_DESTRUTIVOS.find((t) => semInofensivos(c).includes(t)),
-    undefined,
-  );
-  if (!gatilho || d.ehAba) return null;
+  if (d.ehAba) return null;
+  let achado: { gatilho: string; textoExibido: string } | null = null;
+  for (const c of [d.texto, d.ariaLabel]) {
+    const gatilho = c ? gatilhoNoTexto(c) : undefined;
+    // Mostra o texto que CASOU: "close" com aria-label "Excluir item" dizia so "close" ao agente.
+    if (gatilho) { achado = { gatilho, textoExibido: c!.trim().slice(0, 80) }; break; }
+  }
+  if (!achado) return null;
   // Clicar num CAMPO de texto so poe o cursor nele (08/12/2026: o campo "Remover cat" do Flow era barrado).
   if (d.role === 'textbox' || d.role === 'searchbox' || d.tag === 'textarea'
     || (d.tag === 'input' && !['button', 'submit', 'image', 'reset'].includes((d.tipo || '').toLowerCase()))) return null;
-  return { gatilho, textoExibido: (d.texto || d.ariaLabel || '').trim().slice(0, 80) };
+  return achado;
 }
 
 /**
- * Liberacoes por site autorizadas pelo usuario (22/10/2026): o texto EXATO
+ * Liberacoes por site autorizadas pelo usuário (22/10/2026): o texto EXATO
  * casa e o host bate. "Protocolar Inicial" no PJe do TJ-RO so abre o resumo do
  * cadastro (aba RichFaces com onclick, que a prova de aba nao aceita); quem
  * protocola e o botao de assinar, que segue barrado.
@@ -302,7 +335,7 @@ function vereditoDeResolucaoFalha(acao: string, r: Extract<Resolucao, { ok: fals
  * mesmas (com a travessia da propria acao) e passam aqui — nunca deixam o
  * freio resolver "por fora" um alvo diferente do que elas vao usar.
  */
-async function avaliarSemDecisao(
+export async function avaliar(
   action: AcaoAvaliavel,
   ws: AgentWorkspace,
   confirmado: boolean,
@@ -403,11 +436,12 @@ async function avaliarSemDecisao(
   // 2. Navegar para banco ou meio de pagamento exige confirmacao explicita.
   if (action.type === 'navigate') {
     const destino = hostFinanceiro(action.params?.url as string | undefined);
-    if (destino && !confirmado) {
+    if (destino && confirmado) liberarFinanceiro(tabId, destino);
+    else if (destino && !financeiroEstaLiberado(tabId, destino)) {
       return {
         permitido: false,
         confirmavel: true,
-        motivo: `${destino} e banco ou meio de pagamento. Confirme com o usuario e repita com confirm: true.`,
+        motivo: `${destino} e banco ou meio de pagamento. ${COMO_PASSAR}`,
       };
     }
   }
@@ -417,12 +451,12 @@ async function avaliarSemDecisao(
     // L5: elemento dentro de moldura de outro site: o host da MOLDURA conta tambem
     // (pagina de loja com iframe do Stripe/PayPal/banco).
     const aqui = hostFinanceiro(urlAtual) ?? hostFinanceiro(alvoResolvido?.moldura?.url);
-    if (aqui && !confirmado) {
+    if (aqui && confirmado) liberarFinanceiro(tabId, aqui);
+    else if (aqui && !financeiroEstaLiberado(tabId, aqui)) {
       return {
         permitido: false,
         confirmavel: true,
-        motivo: `acao dentro de ${aqui}, que e banco ou meio de pagamento. `
-          + `Confirme com o usuario e repita com confirm: true.`,
+        motivo: `acao dentro de ${aqui}, que e banco ou meio de pagamento. ${COMO_PASSAR}`,
       };
     }
   }
@@ -439,34 +473,11 @@ async function avaliarSemDecisao(
       permitido: false,
       confirmavel: true,
       motivo: `o elemento diz "${achadoDoClique.textoExibido}"${diagnostico} e parece irreversivel `
-        + `(casou com "${achadoDoClique.gatilho}")${comoChegou}. Confirme com o usuario e repita com confirm: true.`,
+        + `(casou com "${achadoDoClique.gatilho}")${comoChegou}. ${COMO_PASSAR}`,
     };
   }
 
   return LIBERADO;
-}
-
-/**
- * v6.1 (f): o freio com decisao por notificacao. Quando a acao e barrada E o usuario pode resolver
- * (`confirmavel`), em vez de so devolver o erro, abre uma decisao com botoes "Aprovar uma vez" /
- * "Negar" no Windows. Aprovada, a MESMA acao passa uma vez (aba e alvo iguais, ate 60 s) quando o
- * agente repete. Veto de senha (nao confirmavel) e acao ja confirmada com `confirm: true` seguem como
- * sempre. Host local/teste nunca notifica: la o veredito sai intacto.
- */
-export async function avaliar(
-  action: AcaoAvaliavel,
-  ws: AgentWorkspace,
-  confirmado: boolean,
-  alvo?: AlvoResolvido,
-): Promise<Veredito> {
-  const v = await avaliarSemDecisao(action, ws, confirmado, alvo);
-  if (v.permitido || !v.confirmavel || confirmado) return v;
-  try {
-    return await aplicarDecisao(v, action, ws.activeTabId, alvo?.descritor?.texto || alvo?.descritor?.ariaLabel);
-  } catch (err) {
-    console.warn('[Freio] decisao por notificacao falhou, segue o erro de sempre:', err);
-    return v;
-  }
 }
 
 /**
@@ -480,7 +491,8 @@ function vetoDeSenha(achadoDoClique: { gatilho: string; textoExibido: string } |
   return {
     permitido: false,
     confirmavel: false,
-    motivo: 'campo de senha: a ponte nao preenche credencial. Peca ao usuario para digitar.'
+    motivo: 'campo de senha: agente nao digita senha. Se o login do site esta no cofre, chame browser_entrar '
+      + '(preenche senha e codigo de 2 fatores sem mostrar). Se nao esta, peca ao usuario para cadastrar no painel da extensao.'
       + (achadoDoClique
         ? ` (e esta acao ainda despacharia um clique em "${achadoDoClique.textoExibido}", que parece `
           + `irreversivel — casou com "${achadoDoClique.gatilho}")`

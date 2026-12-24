@@ -65,9 +65,18 @@ export async function preencherCampo(
 
         const tag = alvo.tagName.toLowerCase();
         const tipo = (alvo.getAttribute('type') || '').toLowerCase();
+        // React troca o setter de value no proprio campo e ignora a atribuicao direta: grava pelo setter nativo.
+        const gravar = function (el, v) {
+          const classe = tag === 'select' ? HTMLSelectElement : tag === 'textarea' ? HTMLTextAreaElement : HTMLInputElement;
+          Object.getOwnPropertyDescriptor(classe.prototype, 'value').set.call(el, v);
+        };
+        let jaAvisou = false;
 
         if (tipo === 'checkbox' || tipo === 'radio') {
-          alvo.checked = valor === true || valor === 'true' || valor === alvo.value;
+          const quer = valor === true || valor === 'true' || valor === alvo.value;
+          // click() marca E dispara os eventos como uma pessoa faria; o React so escuta o clique nestes dois.
+          if (alvo.checked !== quer && !alvo.disabled) { alvo.click(); jaAvisou = true; }
+          if (alvo.checked !== quer) { alvo.checked = quer; jaAvisou = false; }
         } else if (tag === 'select') {
           var procurado = String(valor).toLowerCase();
           var opcao = Array.from(alvo.options).find(function (o) {
@@ -77,16 +86,18 @@ export async function preencherCampo(
             var disponiveis = Array.from(alvo.options).map(function (o) { return o.text.trim(); });
             return { ok: false, detalhe: 'opcao nao encontrada. Disponiveis: ' + disponiveis.join(' | ') };
           }
-          alvo.value = opcao.value;
+          gravar(alvo, opcao.value);
         } else if (alvo.isContentEditable) {
           alvo.textContent = String(valor);
         } else {
-          alvo.value = String(valor);
+          gravar(alvo, String(valor));
         }
 
         // Frameworks so reagem ao evento, nao a atribuicao direta.
-        alvo.dispatchEvent(new Event('input', { bubbles: true }));
-        alvo.dispatchEvent(new Event('change', { bubbles: true }));
+        if (!jaAvisou) {
+          alvo.dispatchEvent(new Event('input', { bubbles: true }));
+          alvo.dispatchEvent(new Event('change', { bubbles: true }));
+        }
 
         // O proprio evento que acabei de disparar pode ter disparado um
         // re-render sincrono (framework que troca o campo na hora do

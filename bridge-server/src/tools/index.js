@@ -41,29 +41,26 @@ import { TOOLS as AUDITORIA } from './auditoria.js';
 // Obra 22 (acrescentada em 05/09/2026, fora dos 17 itens originais — por isso
 // nao ganhou stub da obra 01): canal de feedback do agente. Ver feedback.js.
 import { TOOLS as FEEDBACK } from './feedback.js';
-// v6.1 (f): esperar a decisao do usuário por notificacao (ver decisao.js).
-import { TOOLS as DECISAO } from './decisao.js';
+import { TOOLS as COFRE } from './cofre.js';
 
 export const TOOLS = [
   ...NAVEGACAO, ...INTERACAO, ...LEITURA, ...DIAGNOSTICO, ...ESPERA,
   ...JS, ...FORMULARIO, ...ARQUIVOS, ...EMULACAO, ...PONTE,
   ...DIALOGO, ...UPLOAD_LOTE, ...AUTOCOMPLETE, ...FORMULARIO_LOTE, ...ABAS_FILHAS,
-  ...DOWNLOAD_NATIVO, ...REDE_INSPECAO, ...HISTORICO, ...AUDITORIA, ...FEEDBACK, ...DECISAO,
+  ...DOWNLOAD_NATIVO, ...REDE_INSPECAO, ...HISTORICO, ...AUDITORIA, ...FEEDBACK, ...COFRE,
 ];
 
 /**
- * Acoes que o freio da ponte pode barrar ganham `confirm` no proprio
- * inputSchema — e como o agente repete a acao depois de perguntar ao usuario.
+ * Acoes que o freio da ponte pode barrar ganham `pedido` no proprio inputSchema: a frase do usuario que
+ * pediu aquilo. Com ela a acao passa direto (24/12/2026: o dono pode estar longe do PC, e quem pediu foi ele).
  * Cada tool confirmavel se declara com `confirmavel: true` no seu proprio
  * arquivo de dominio; aqui so se aplica o efeito, sem precisar saber os nomes.
  */
 for (const tool of TOOLS) {
   if (!tool.confirmavel) continue;
-  tool.inputSchema.properties.confirm = {
-    type: 'boolean',
-    description:
-      'Use apenas depois que o usuario confirmar uma acao que a ponte barrou '
-      + '(site de banco, botao de excluir ou pagar). Nunca marque por conta propria.',
+  tool.inputSchema.properties.pedido = {
+    type: 'string',
+    description: 'A frase do usuário que pediu esta acao (excluir, assinar, pagar, protocolar, entrar em banco). Com ela a acao passa. So quando ele pediu mesmo.',
   };
 }
 

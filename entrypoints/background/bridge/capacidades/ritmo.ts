@@ -38,42 +38,27 @@ function casaHost(host: string, hosts: string[]): string | undefined {
   return hosts.find((h) => host === h || host.endsWith(h));
 }
 
+/** Espera a vez de navegar neste host. Vale para `navigate` e para aba que ja nasce com url (browser_tab_open). */
+export async function esperarRitmo(url: string | undefined): Promise<void> {
+  if (!url) return;
+  let host: string;
+  try { host = new URL(url).hostname.toLowerCase(); } catch { return; } // URL invalida: quem reclama e o motor
+  const { ritmoHosts, ritmoMs } = await chrome.storage.local.get(['ritmoHosts', 'ritmoMs']);
+  if (!casaHost(host, Array.isArray(ritmoHosts) ? (ritmoHosts as string[]) : HOSTS_PADRAO)) return;
+  const n = typeof ritmoMs === 'number' ? ritmoMs : RITMO_MS_PADRAO;
+  // Reserva a vaga ANTES de dormir: cinco agentes juntos liam o mesmo horario e saiam todos de uma vez.
+  const agora = Date.now();
+  const vaga = Math.max(agora, (ultimoNavigate.get(host) ?? 0) + n);
+  ultimoNavigate.set(host, vaga);
+  if (vaga > agora) await sleep(vaga - agora);
+}
+
 export const modulo: ModuloCapacidades = {
   nome: 'ritmo',
   capacidades: [],
   ganchos: {
     async antes(ctx) {
-      if (ctx.acao !== 'navigate') return;
-
-      const url = ctx.params.url as string | undefined;
-      if (!url) return;
-
-      let host: string;
-      try {
-        host = new URL(url).hostname.toLowerCase();
-      } catch {
-        // URL invalida: quem vai reclamar e o proprio `navigate` (execution-engine),
-        // nao este gancho.
-        return;
-      }
-
-      const { ritmoHosts, ritmoMs } = await chrome.storage.local.get(['ritmoHosts', 'ritmoMs']);
-      const hosts = Array.isArray(ritmoHosts) ? (ritmoHosts as string[]) : HOSTS_PADRAO;
-      if (!casaHost(host, hosts)) return;
-
-      const n = typeof ritmoMs === 'number' ? ritmoMs : RITMO_MS_PADRAO;
-      const anterior = ultimoNavigate.get(host);
-      if (anterior !== undefined) {
-        const delta = Date.now() - anterior;
-        if (delta < n) {
-          const espera = n - delta;
-          console.log(`[ritmo] esperei ${espera}ms antes de navegar em ${host}`);
-          await sleep(espera);
-        }
-      }
-      // Registra DEPOIS da espera: e o timestamp da navegacao que esta prestes
-      // a acontecer, nao o do pedido que chegou.
-      ultimoNavigate.set(host, Date.now());
+      if (ctx.acao === 'navigate') await esperarRitmo(ctx.params.url as string | undefined);
     },
   },
 };

@@ -76,7 +76,7 @@ dm.aoAnexar((tabId) => {
   numerosPorAba.delete(tabId);
 });
 
-/** Moldura de captcha (reCAPTCHA, hCaptcha, Turnstile...): a ponte nunca le nem clica. */
+/** Moldura de captcha (reCAPTCHA, hCaptcha, Turnstile...): sem ref; o agente ve por print e clica por x,y (desafio.ts). */
 export function ehMolduraDeCaptcha(url: string | undefined): boolean {
   if (!url) return false;
   let h = '';
@@ -309,7 +309,7 @@ export async function lerMolduras(tabId: number): Promise<{ elementos: ElementoD
   try {
     const excluir = new Set([...mapa.values()].map((s) => s.targetId));
     for (const f of await framesNoMesmoProcesso(tabId, excluir)) {
-      if (ehMolduraDeCaptcha(f.url)) { ilegiveis.push(`${f.host} (captcha: a ponte nao le nem clica)`); continue; }
+      if (ehMolduraDeCaptcha(f.url)) { ilegiveis.push(`${f.host} (captcha: veja com browser_screenshot, clique com browser_click {x,y})`); continue; }
       const origem = await origemDoFrame(tabId, f.frameId);
       if (!origem) { ilegiveis.push(`${f.host} (moldura sem posicao na tela: oculta ou fora da vista)`); continue; }
       try {
@@ -339,7 +339,7 @@ export async function lerMolduras(tabId: number): Promise<{ elementos: ElementoD
     let host = s.url;
     try { host = new URL(s.url).host || s.url; } catch { /* fica a url */ }
     if (!s.url || s.url === 'about:blank') continue;
-    if (captchaNaCadeia(s)) { ilegiveis.push(`${host} (captcha: a ponte nao le nem clica)`); continue; }
+    if (captchaNaCadeia(s)) { ilegiveis.push(`${host} (captcha: veja com browser_screenshot, clique com browser_click {x,y})`); continue; }
     const origem = await origemDaMoldura(tabId, s, mapa);
     if (!origem) {
       ilegiveis.push(`${host} (moldura sem posicao na tela: oculta ou fora da vista)`);
@@ -515,7 +515,7 @@ export async function resolverRefMoldura(
     return { ok: false, erro: `a moldura do ref ${ref} (${entrada.host}) nao existe mais. ${releia}` };
   }
   if (ehMolduraDeCaptcha(s.url) || ehMolduraDeCaptcha(entrada.url)) {
-    return { ok: false, erro: `ref ${ref}: moldura de captcha, que a ponte nao toca. Peca ao usuário.` };
+    return { ok: false, erro: `ref ${ref}: moldura de captcha nao tem ref. Veja com browser_screenshot e clique com browser_click {x,y}.` };
   }
   let lido: { token: number; sumiu?: boolean; d?: DescricaoMoldura } | undefined;
   try {

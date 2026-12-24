@@ -76,12 +76,11 @@ export const modulo: ModuloCapacidades = {
             + `(${moldura}). O clique chega la dentro, mas a ponte nao confere o EFEITO: NAO conte como `
             + 'feito. Mire pela coordenada que browser_read_page/browser_find listam em "DENTRO DE '
             + 'MOLDURAS DE OUTRO SITE" e confira com browser_screenshot (pixels CSS, os mesmos do clique) '
-            + 'ou relendo a pagina. Se nada mudou, peca ao usuário para clicar ali.';
+            + 'ou relendo a pagina.';
         }
         if (!backendNodeId) {
-          return `clique enviado a (${p.x}, ${p.y}), mas NAO HA ELEMENTO nesse ponto (fora da area visivel `
-            + 'da janela, ou o elemento sumiu): o clique caiu no vazio. Role ate o alvo e releia a pagina '
-            + 'para pegar a coordenada atual.';
+          throw new Error(`nao ha elemento em (${p.x}, ${p.y}): fora da janela, ou o elemento sumiu. O clique caiu no vazio. `
+            + 'Role ate o alvo e releia a pagina para pegar a coordenada atual.');
         }
         return `clique real em (${p.x}, ${p.y}) sobre o no ${backendNodeId}`;
       },

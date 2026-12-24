@@ -3,18 +3,7 @@
 export const TOOLS = [
   {
     name: 'browser_javascript',
-    description:
-      'Roda JavaScript na pagina e devolve o retorno. Use para extrair dado preciso, inspecionar '
-      + 'estado ou depurar. Para lista ou tabela, extraia tudo de uma vez retornando o array pronto, '
-      + 'em vez de ler item por item. Devolva so o valor de que precisa (um numero, um array de strings), nao a pagina nem objetos grandes. Uma expressao ("document.title") ou um corpo de funcao com return. Na '
-      + 'aba do usuario sem permissao, so passa se for leitura pura — JS com efeito colateral '
-      + '(escrever, clicar, navegar, POST) e barrado com [somente leitura]. Com args, codigo e o '
-      + 'CORPO de uma funcao (use return) e recebe o array args — passe aqui texto de peticao, '
-      + 'nome com aspas, JSON: nunca interpolado no codigo. Ciclo AJAX longo (PJe): suba timeout_ms. '
-      + 'FREIO: click()/dispatchEvent(click)/form.submit()/requestSubmit() sobre elemento que diz '
-      + '"excluir", "assinar", "pagar", "protocolar"... (ou qualquer envio em banco/meio de pagamento) '
-      + 'e barrado com [bloqueado] e NAO acontece; so repita com confirm:true depois de perguntar ao usuario. '
-      + 'Leitura e extracao nao sao afetadas.',
+    description: 'Roda JavaScript na pagina e devolve o retorno. Aceita expressao, comandos, return e await direto. Lista ou tabela: devolva o array pronto, so com os campos necessarios. Texto com aspas ou JSON vai em args, nunca colado no codigo. Na aba do usuario sem permissao so passa leitura. Clique ou submit por JS em botao irreversivel (excluir, assinar, pagar, protocolar) e barrado com [bloqueado], salvo com pedido.',
     inputSchema: {
       type: 'object',
       properties: {

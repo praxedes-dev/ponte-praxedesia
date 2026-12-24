@@ -24,12 +24,11 @@ export const ACOES_DE_LEITURA = new Set(['read_page', 'cap_print', 'cap_screensh
 export const ACOES_POR_PONTO = new Set(['cap_click_xy', 'drag']);
 
 const TOLERANCIA_PX = 1;
-const TOLERANCIA_DPR = 0.01;
 
+/** So o tamanho conta: a coordenada e em pixel CSS, e mudar o dpr (janela em outro monitor) nao tira nada do lugar. */
 export function viewportMudou(base: Viewport, atual: Viewport): boolean {
   return Math.abs(base.w - atual.w) > TOLERANCIA_PX
-    || Math.abs(base.h - atual.h) > TOLERANCIA_PX
-    || Math.abs(base.dpr - atual.dpr) > TOLERANCIA_DPR;
+    || Math.abs(base.h - atual.h) > TOLERANCIA_PX;
 }
 
 const fmt = (v: Viewport) => `${Math.round(v.w)}x${Math.round(v.h)}${v.dpr !== 1 ? ` (zoom/dpr ${Math.round(v.dpr * 100) / 100})` : ''}`;

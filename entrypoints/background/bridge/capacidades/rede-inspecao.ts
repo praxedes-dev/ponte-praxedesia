@@ -74,6 +74,17 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   buffers.delete(tabId);
 });
 
+/** Respostas de erro (4xx/5xx ou falha de rede) do PROPRIO site desde `inicio`: o que a acao do agente quebrou. */
+export function falhasDesde(tabId: number, inicio: number, urlDaPagina: string, teto = 3): string[] {
+  const raiz = (u: string) => { try { return new URL(u).hostname.split('.').slice(-3).join('.'); } catch { return ''; } };
+  const aqui = raiz(urlDaPagina);
+  return (buffers.get(tabId) ?? [])
+    .filter((e) => e.iniciadoEm >= inicio && ['XHR', 'Fetch', 'Document'].includes(e.tipo) && raiz(e.url) === aqui
+      && ((e.status ?? 0) >= 400 || (e.falha !== undefined && !/ERR_ABORTED/.test(e.falha))))
+    .slice(-teto)
+    .map((e) => `${e.status ?? e.falha} em ${e.metodo} ${e.url.split('?')[0].slice(0, 120)}`);
+}
+
 function cortarUrl(url: string): string {
   return url.length > 200 ? `${url.slice(0, 200)}…` : url;
 }

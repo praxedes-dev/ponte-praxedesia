@@ -1,6 +1,6 @@
-import type { ContextoCapacidade, ModuloCapacidades } from './registro';
+import { abasRecebendoArquivo, type ContextoCapacidade, type ModuloCapacidades } from './registro';
 import { baixarComoBase64 } from './arquivos';
-import { debuggerManager as dm } from '../../debugger-manager';
+import { debuggerManager as dm, siteSimples } from '../../debugger-manager';
 import { executarJs } from './js';
 
 /**
@@ -62,6 +62,8 @@ import { executarJs } from './js';
 
 /** Quanto tempo um `cap_download_armar` fica valido sem nenhum download comecar. */
 const TTL_ARMAR_MS = 20_000;
+/** Prazo do ultimo `arm` de cada aba, para a mensagem de erro dizer o numero certo. */
+const ttlPorAba = new Map<number, number>();
 
 /** Prefixo (relativo a pasta de Downloads REAL do Chrome) onde tudo desta ponte cai. */
 const SUBPASTA_STAGING = '.praxedes-bridge-staging';
@@ -122,7 +124,7 @@ function nomeDoCabecalho(cd: string, url: string): string {
  * TJ-RO e um .jsf por POST; repetir o POST emitiria outra guia). Requisicao
  * de script da pagina (XHR/fetch) nunca e tocada: so Document e Other.
  */
-async function armarCaptura(tabId: number, pasta: string): Promise<void> {
+async function armarCaptura(tabId: number, pasta: string, ttlMs: number): Promise<void> {
   desligarCaptura.get(tabId)?.();
   capturadoPorTab.delete(tabId);
   falhaDeCaptura.delete(tabId);
@@ -163,10 +165,13 @@ async function armarCaptura(tabId: number, pasta: string): Promise<void> {
         desligar();
       };
       let corpo: { body: string; base64Encoded: boolean };
+      abasRecebendoArquivo.add(tabId);
       try {
         corpo = await dm.send<{ body: string; base64Encoded: boolean }>(tabId, 'Fetch.getResponseBody', { requestId });
       } catch (err) {
         return recusar(`o site cortou o arquivo no meio (${String((err as Error)?.message ?? err).slice(0, 80)})`);
+      } finally {
+        abasRecebendoArquivo.delete(tabId);
       }
       const base64 = corpo.base64Encoded
         ? corpo.body
@@ -190,7 +195,7 @@ async function armarCaptura(tabId: number, pasta: string): Promise<void> {
       desligar();
     })().catch(() => { seguir(); });
   });
-  const timer = setTimeout(desligar, TTL_ARMAR_MS + 60_000);
+  const timer = setTimeout(desligar, ttlMs + 60_000);
   desligarCaptura.set(tabId, desligar);
 
   await dm.send(tabId, 'Fetch.enable', {
@@ -370,7 +375,7 @@ function dicaPorEstado(item: chrome.downloads.DownloadItem | undefined): string 
     // MEDIDO em 23/09/2026 (custas do TJ-RO): bytesReceived === totalBytes,
     // filename vazio, danger safe. O arquivo chegou inteiro e o Chrome nao
     // sabe ONDE gravar: esta com a janela "Salvar como" aberta. No perfil
-    // do usuario a opcao "Perguntar onde salvar cada arquivo" esta LIGADA
+    // do usuário a opcao "Perguntar onde salvar cada arquivo" esta LIGADA
     // (Preferences: download.prompt_for_download = true) e ela vence o
     // suggest() do onDeterminingFilename.
     return (
@@ -489,14 +494,16 @@ export const modulo: ModuloCapacidades = {
         const token = crypto.randomUUID();
         const subpastaRelativa = `${SUBPASTA_STAGING}/${token}`;
         const agora = Date.now();
+        // ttl_s (ate 900): "1080p Aprimorada" do Flow leva ~5 min ate o arquivo sair.
+        const ttlMs = Math.min(15 * 60_000, Math.max(TTL_ARMAR_MS, Number(ctx.params.ttl_s) * 1000 || 0));
+        ttlPorAba.set(ctx.tabId, ttlMs);
         fila.push({
           tabId: ctx.tabId,
           token,
           pastaPedida: pasta,
           subpastaRelativa,
           quando: agora,
-          // ttl_s (10/11/2026): "1080p Aprimorada" do Flow leva ~5 min ate o arquivo sair.
-          expiraEm: agora + Math.min(15 * 60_000, Math.max(TTL_ARMAR_MS, Number(ctx.params.ttl_s) * 1000 || 0)),
+          expiraEm: agora + ttlMs,
         });
 
         // Arquivo gerado por JS (blob:) — Gemini, 26/09/2026: a pagina cria o
@@ -514,15 +521,16 @@ export const modulo: ModuloCapacidades = {
           var origCriar = URL.createObjectURL.bind(URL);
           window.__pxBlobs = window.__pxBlobs || {};
           URL.createObjectURL = function (b) { var u = origCriar(b); try { window.__pxBlobs[u] = b; } catch (e) {} return u; };
-          setTimeout(function () { URL.revokeObjectURL = orig; URL.createObjectURL = origCriar; window.__pxRevogar = false; window.__pxBlobs = {}; }, 90000);
+          setTimeout(function () { URL.revokeObjectURL = orig; URL.createObjectURL = origCriar; window.__pxRevogar = false; window.__pxBlobs = {}; }, ${ttlMs + 70_000});
           return 'ok';
         })()`, ctx.emSomenteLeitura).catch(() => {});
 
         // Captura na resposta (sem janela). Se o CDP recusar, fica so o
         // caminho do chrome.downloads, como era.
         let captura = 'resposta (sem janela)';
-        try {
-          await armarCaptura(ctx.tabId, pasta);
+        if (await siteSimples(ctx.tabId)) captura = 'nao disponivel neste site: so pelo gerenciador de downloads';
+        else try {
+          await armarCaptura(ctx.tabId, pasta, ttlMs);
         } catch (err) {
           captura = `indisponivel: ${String(err).slice(0, 80)}`;
         }
@@ -568,6 +576,9 @@ export const modulo: ModuloCapacidades = {
                 + 'fechar essa janela.';
             }
           } catch { /* sem busca, fica so a mensagem de sempre */ }
+          if (abasRecebendoArquivo.has(ctx.tabId)) {
+            throw new Error(`o arquivo esta chegando, mas nao terminou em ${Math.round(timeoutMs / 1000)}s. Chame browser_download_wait de novo com timeout_ms maior; navegar nesta aba cancela o download.`);
+          }
           // Diferente de cap_wait_new_tab: aqui NAO ha um "nao apareceu, tudo
           // bem" legitimo. Ou o clique nao disparou download nenhum, ou
           // browser_download_arm nao rodou antes nesta MESMA aba — as duas
@@ -575,7 +586,7 @@ export const modulo: ModuloCapacidades = {
           throw new Error(
             `nenhum download comecou nesta aba em ${Math.round(timeoutMs / 1000)}s. Confira se `
             + 'browser_download_arm rodou antes do clique NESTA MESMA aba (a fila e global e cada '
-            + `armar vale so ${TTL_ARMAR_MS / 1000}s), e se o clique realmente dispara um download.${preso}`,
+            + `armar vale ${Math.round((ttlPorAba.get(ctx.tabId) ?? TTL_ARMAR_MS) / 1000)}s; passe ttl_s se o arquivo demora a sair), e se o clique realmente dispara um download.${preso}`,
           );
         }
 

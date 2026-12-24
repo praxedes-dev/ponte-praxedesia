@@ -103,15 +103,7 @@ export const TOOLS = [
   },
   {
     name: 'browser_entregar_aba',
-    description:
-      'Chame ISTO ao terminar uma tarefa que para esperando o usuário — ele que assina, confere ou '
-      + 'decide o proximo passo (ex.: cadastro de peticao pronto no PJe, faltando so o botao de '
-      + 'assinar). SEM ISTO, a faxina por ociosidade FECHA a aba depois de 5 minutos parado, e o '
-      + 'trabalho pronto some. A aba entregue sai do seu controle (nenhuma faxina, bridge_limpar ou '
-      + 'desconexao fecha ela depois), e vai para uma janela normal do Chrome do usuario, ativa, para '
-      + 'ele achar assim que olhar. Voce ganha uma aba propria nova em branco para continuar. So '
-      + 'funciona com aba SUA (aberta pela ponte para voce); aba do usuario ou de outro agente e '
-      + 'recusada.',
+    description: 'Entrega a sua aba ao usuário numa janela normal do Chrome. Chame ao terminar algo que espera por ele (assinar, conferir, decidir): sem isto as abas somem quando a sessao acaba. Ela sai do seu controle e voce ganha uma em branco. So aba aberta por voce.',
     inputSchema: {
       type: 'object',
       properties: {

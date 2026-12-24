@@ -6,8 +6,8 @@ import {
 import { workspaceManager } from '../workspace-manager';
 import { atualizarStatus, aplicado as iconeAplicado } from '../painel/status-icone';
 import { rankingDeSites } from '../painel/consumo-sites';
-import { cancelarTodasAsDecisoes, notificacaoDaDecisao, tratarBotao } from '../painel/decisao-runtime';
-import { avisarEspera, registroAvisos, reiniciarAvisos, avisosLigados, notificacoesAtivas, ligarModoTesteDecisao, modoTesteDecisaoLigado } from '../painel/avisos';
+import { limparResposta } from '../cofre';
+import { registroAvisos, reiniciarAvisos, avisosLigados, notificacoesAtivas } from '../painel/avisos';
 
 import { auditLogger } from '../audit';
 import { debuggerManager } from '../debugger-manager';
@@ -15,7 +15,7 @@ import {
   executionEngine, resolverAlvoDeCloseTab, resolverAlvoDeSwitchTab,
   resolverAlvoDaAcao, ACOES_COM_ALVO_UNICO, type AlvoResolvido, type Resolucao,
 } from '../execution-engine';
-import { avaliar } from './policy';
+import { avaliar, hostFinanceiro, liberarFinanceiro } from './policy';
 import { lerValorDoElemento } from './capabilities';
 import { esperarCondicao } from '../execution-engine/espera-condicao';
 import { documentoTrocou } from '../execution-engine/refs-documento';
@@ -27,15 +27,18 @@ import {
   capacidadePorNome, errosDeRegistro, ganchos, listarCapacidades, nomesDeInput, nomesQueAlteram,
   type ContextoCapacidade, type Resultado,
 } from './capacidades';
+import { abasRecebendoArquivo } from './capacidades/registro';
 // Import direto do modulo (nao do agregado `./capacidades`): `registrarFilha`
 // nao e uma capacidade nem um gancho do contrato de `registro.ts`, e sim uma
 // funcao proprio de estado do modulo `abas-filhas`, que so o `onCreated` daqui
 // (dono do `openerTabId`) pode chamar. Ver docs/obra-20260904/08-...md.
 import { emulacaoDoAgente } from './capacidades/emulacao';
 import { registrarFilha } from './capacidades/abas-filhas';
+import { esperarRitmo } from './capacidades/ritmo';
+import { dialogoAberto, quandoAbrirDialogo } from './capacidades/dialogo';
 import { ConjuntoSessao } from './conjunto-sessao';
 import { zerarConsumoSites } from '../painel/consumo-sites';
-import type { AgentWorkspace, PlannedAction, ProviderConfig } from '../../../shared/types';
+import type { AgentWorkspace, PlannedAction } from '../../../shared/types';
 
 /**
  * Ponte com os agentes locais (Claude Code, OpenCode, Codex).
@@ -68,7 +71,7 @@ const ACOES_QUE_ALTERAM_MOTOR = new Set([
   //
   // Nao e leitura por dois motivos independentes:
   //   1. sobrescreve a AREA DE TRANSFERENCIA do Windows. E estado da maquina
-  //      do usuario, nao da pagina: "olha isso aqui" nao pode apagar o que
+  //      do usuário, nao da pagina: "olha isso aqui" nao pode apagar o que
   //      ele tinha copiado para colar em outro lugar.
   //   2. o fallback do `case 'copy_to_clipboard'` (execution-engine) CRIA um
   //      `<textarea>`, ANEXA em `document.body`, chama `select()` — que rouba
@@ -130,10 +133,10 @@ function ehPaginaInterna(url: string | undefined): boolean {
 /**
  * O incidente do PJe (11/09/2026): a faxina por ociosidade fechava a aba do
  * agente sem distinguir "abandonou o trabalho" de "terminou e esta esperando
- * o usuario assinar". A rede de seguranca (ver `encerrar`, `opts.viaFaxina`)
+ * o usuário assinar". A rede de seguranca (ver `encerrar`, `opts.viaFaxina`)
  * so ENTREGA a aba ao usuario quando ela e "de verdade" — o resto (branco,
  * pagina interna) continua sendo fechado como sempre, senao toda aba de
- * teste (example.com, about:blank) iria parar na janela do usuario.
+ * teste (example.com, about:blank) iria parar na janela do usuário.
  */
 function ehPaginaReal(url: string | undefined): boolean {
   if (!url || url === 'about:blank') return false;
@@ -141,11 +144,11 @@ function ehPaginaReal(url: string | undefined): boolean {
 }
 
 /**
- * Resposta que o agente recebe quando o usuario aperta "Parar tudo" no painel.
+ * Resposta que o agente recebe quando o usuário aperta "Parar tudo" no painel.
  * Vale para o comando que estava rodando e, ate ele liberar, para todo comando
  * novo dos agentes que estavam conectados: erro claro, sem convite a tentar de novo.
  */
-export const MSG_PARADO = 'parado pelo usuario — não repita; pergunte a ele. '
+export const MSG_PARADO = 'parado pelo usuário — não repita; pergunte a ele. '
   + 'A ponte foi interrompida de propósito: nada seguirá até ele liberar os agentes no painel.';
 
 /** Depois do "Parar tudo", por quanto tempo nenhuma aba nova nasce (comando que ja estava a meio caminho). */
@@ -188,6 +191,8 @@ const KEEPALIVE_WS_MS = 20_000;
  */
 /** Quanto um comando de input espera o anterior antes de seguir sozinho (ver `comAbaPronta` e `pegarVez`). */
 const FILA_INPUT_TETO_MS = 20_000;
+/** Quanto a extensao espera um hub novo antes de fechar as abas dos agentes. */
+const CARENCIA_DO_HUB_MS = 20_000;
 /** Hosts em que a janela da ponte fica aberta (sem foco), sem tamanho emulado. */
 const HOSTS_JANELA_REAL = ['https://flow.google.com/', 'https://labs.google/'];
 /** Acoes que so funcionam na aba da FRENTE: uma por vez na janela da ponte (ver `pegarVez`). */
@@ -197,21 +202,14 @@ const ACOES_DA_FRENTE = new Set([
   'cap_print', 'cap_screenshot_ref', 'screenshot',
 ]);
 const INDICADOR_GRACA_MS = 2_000;
+/** Comandos que fazem sentido mesmo depois de perder a aba: abrem outra pagina ou nem olham para ela. */
+const ACOES_QUE_NAO_DEPENDEM_DA_PAGINA = new Set([
+  'navigate', 'open_tab', 'switch_tab', 'close_tab', 'bridge_tabs', 'cap_tabs_all', 'cap_use_tab', 'cap_use_current_tab',
+  'cap_use_own_tab', 'cap_feedback', 'cap_feedback_drenar', 'cap_auditoria', 'cap_listar', 'cap_cofre_cadastrar_admin',
+]);
 
 /** De quanto em quanto tempo o indicador e reafirmado durante um comando longo. */
 const INDICADOR_REAFIRMA_MS = 10_000;
-
-/**
- * O workspace ainda exige um provider de LLM. A ponte nao usa nenhum — este
- * stub existe so para satisfazer o tipo e sai junto com o agent-loop na poda.
- */
-const NO_PROVIDER = {
-  provider: 'none',
-  model: 'bridge',
-  supportsVision: false,
-  supportsStructuredOutputs: false,
-  contextWindow: 0,
-} as unknown as ProviderConfig;
 
 interface BridgeCommand {
   type: 'cmd';
@@ -221,8 +219,10 @@ interface BridgeCommand {
   args?: {
     target?: PlannedAction['target'];
     params?: PlannedAction['params'];
-    /** Usuario ja confirmou uma acao que o freio barrou. */
+    /** O usuario pediu esta acao: o freio deixa passar. */
     confirm?: boolean;
+    /** A frase dele, que o agente citou. Vai para a auditoria. */
+    pedido?: string;
   };
   name?: string;
 }
@@ -288,8 +288,6 @@ class BridgeClient {
    */
   private filaInput: Promise<unknown> = Promise.resolve();
 
-  /** Aba ancora da janela da ponte: mantem a janela viva; nenhum agente a usa. */
-  private abaAncora: number | undefined;
   /** Janelas que a ponte tirou do minimizado, com o temporizador para devolver. */
   private reMinimizar = new Map<number, ReturnType<typeof setTimeout>>();
 
@@ -312,9 +310,9 @@ class BridgeClient {
   private brancaDoCliente = new Map<string, number>();
 
   /**
-   * So mexe na JANELA DA PONTE (nunca numa janela do usuario).
+   * So mexe na JANELA DA PONTE (nunca numa janela do usuário).
    *
-   * O usuario quer a ponte SEMPRE minimizada, sem aparecer na tela
+   * O usuário quer a ponte SEMPRE minimizada, sem aparecer na tela
    * (30/09/2026). Minimizada, a janela vira 0x0 e o hit-test nao acha nada.
    * 1o caminho: manter minimizada e EMULAR o tamanho da tela pelo CDP
    * (Emulation.setDeviceMetricsOverride): a pagina ganha layout e o clique
@@ -333,18 +331,22 @@ class BridgeClient {
     const minha = new Promise<void>((r) => { soltar = r; });
     const fila = anterior.then(() => minha);
     this.vezDaJanela.set(tab.windowId, fila);
-    // Teto: um comando preso nao segura os outros para sempre.
     // Enquanto espera, avisa quem mandou: a fila nao conta no prazo do comando.
-    let esperando = true;
-    const aviso = aguardando ? setInterval(() => { if (esperando) aguardando(); }, 5_000) : undefined;
-    await Promise.race([anterior, new Promise((r) => setTimeout(r, FILA_INPUT_TETO_MS))]);
-    esperando = false;
+    const aviso = aguardando ? setInterval(aguardando, 5_000) : undefined;
+    await anterior;
     if (aviso) { clearInterval(aviso); aguardando?.(); }
+    // O teto e de quem TEM a vez, contado de quando ela chega: um comando preso solta a fila sozinho. Contado da
+    // chegada na fila (como era), com muitos agentes os ultimos passavam por cima de quem ainda estava agindo.
+    const teto = setTimeout(soltar, FILA_INPUT_TETO_MS);
     return () => {
+      clearTimeout(teto);
       soltar();
       if (this.vezDaJanela.get(tab.windowId) === fila) this.vezDaJanela.delete(tab.windowId);
     };
   }
+
+  /** O Flow precisa da janela REAL aberta: ate esta hora nenhum outro agente a minimiza. */
+  private janelaRealAte = 0;
 
   private async garantirJanelaDesenhada(tabId: number, ativar = true): Promise<void> {
     try {
@@ -360,6 +362,9 @@ class BridgeClient {
       // impossivel para gente de verdade, e a geracao volta "atividade incomum".
       // Nesses hosts a janela fica NORMAL, sem foco e sem emulacao: tamanho real.
       if (HOSTS_JANELA_REAL.some((h) => (tab.url ?? '').startsWith(h))) {
+        this.janelaRealAte = Date.now() + 60_000;
+        const marcado = this.reMinimizar.get(tab.windowId);
+        if (marcado) { clearTimeout(marcado); this.reMinimizar.delete(tab.windowId); }
         if (this.emuladas.delete(tabId)) {
           await debuggerManager.send(tabId, 'Emulation.clearDeviceMetricsOverride', {}).catch(() => {});
           await debuggerManager.send(tabId, 'Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
@@ -385,9 +390,9 @@ class BridgeClient {
 
       // Janela aberta mas SEM foco (28/10/2026, sessao Imersos): restaurada e
       // coberta por outras, o Chrome para de desenhar, o print trava 60 s e o clique
-      // cai no vazio. Sem o usuario olhando para ela, volta ao minimizado e segue
+      // cai no vazio. Sem o usuário olhando para ela, volta ao minimizado e segue
       // pelo caminho da emulacao, que funciona.
-      if (win.state !== 'minimized' && !win.focused && !this.reMinimizar.has(tab.windowId)) {
+      if (win.state !== 'minimized' && !win.focused && !this.reMinimizar.has(tab.windowId) && Date.now() > this.janelaRealAte) {
         await chrome.windows.update(tab.windowId, { state: 'minimized' }).catch(() => {});
         win = await chrome.windows.get(tab.windowId);
       }
@@ -439,7 +444,7 @@ class BridgeClient {
     if (antes) clearTimeout(antes);
     this.reMinimizar.set(windowId, setTimeout(() => {
       this.reMinimizar.delete(windowId);
-      chrome.windows.update(windowId, { state: 'minimized' }).catch(() => {});
+      if (Date.now() > this.janelaRealAte) chrome.windows.update(windowId, { state: 'minimized' }).catch(() => {});
     }, 20_000));
   }
 
@@ -464,7 +469,7 @@ class BridgeClient {
   private emVoo = new Map<string, { cmd: BridgeCommand; inicio: number; cancelar: () => void }>();
   /** Ids de comando cuja resposta ja foi dada pelo "Parar tudo": a resposta tardia do trabalho e descartada. */
   private cancelados = new Set<string>();
-  /** Agentes parados pelo usuario: todo comando deles falha com MSG_PARADO ate `liberarAgentes()`. */
+  /** Agentes parados pelo usuário: todo comando deles falha com MSG_PARADO ate `liberarAgentes()`. */
   private bloqueados = new Set<string>();
   private paradoEm = 0;
   /** Agentes conectados ao hub (o proprio hub incluso), como o hub os informa. */
@@ -543,6 +548,7 @@ class BridgeClient {
     chrome.tabs.onRemoved.addListener((tabId) => {
       this.abasCriadasPelaPonte.delete(tabId);
       this.abasAdotadas.delete(tabId);
+      this.emuladas.delete(tabId);
       this.apagarIndicadorJa(tabId);
     });
 
@@ -585,7 +591,7 @@ class BridgeClient {
     });
 
     this.aoMudarEstado();
-    await Promise.all([this.abasCriadasPelaPonte.restaurar(), this.abasAdotadas.restaurar(), this.restaurarAncora()]);
+    await Promise.all([this.abasCriadasPelaPonte.restaurar(), this.abasAdotadas.restaurar()]);
     void this.zeragemInicial();
     // Em repouso (service worker acordado por outro evento) nao reabre o laco:
     // quem tenta e o alarme, o painel ou o token.
@@ -620,18 +626,6 @@ class BridgeClient {
     } catch { /* sem storage de sessao: so a memoria */ }
   }
 
-  private guardarAncora(): void {
-    const v = this.abaAncora;
-    (v === undefined ? chrome.storage.session.remove('ponteAncora') : chrome.storage.session.set({ ponteAncora: v })).catch(() => {});
-  }
-
-  private async restaurarAncora(): Promise<void> {
-    try {
-      const id = (await chrome.storage.session.get('ponteAncora')).ponteAncora;
-      if (typeof id === 'number' && (await this.tabAlive(id))) this.abaAncora = id;
-    } catch { /* idem */ }
-  }
-
   /** Tentativa explicita (alarme, painel aberto, token novo). Zera o backoff; no repouso faz UMA tentativa. */
   private tentarDeNovo(): void {
     if (this.stopped || this.online) return;
@@ -645,7 +639,7 @@ class BridgeClient {
   /**
    * Uma aba nova nasceu. So nos interessa quando o `openerTabId` e uma aba que
    * a ponte conhece — senao e aba organica do usuario (Ctrl+T, por exemplo) ou
-   * a propria aba que `abrirAbaPropria`/`workspaceManager.addTab` acabaram de
+   * a propria aba que `abrirAbaPropria` acabou de
    * criar (essas nao passam `openerTabId`: `chrome.tabs.create` so preenche
    * esse campo quando a aba nasce de script/clique numa pagina, nunca quando a
    * extensao chama `tabs.create` ela mesma — conferido na medicao da obra 08).
@@ -677,19 +671,7 @@ class BridgeClient {
       for (const workspaceId of this.workspaceByClient.values()) {
         const ws = workspaceManager.get(workspaceId);
         if (!ws || !ws.tabs[openerTabId]) continue;
-        workspaceManager.update(workspaceId, {
-          tabs: {
-            ...ws.tabs,
-            [novaId]: {
-              tabId: novaId,
-              windowId: tab.windowId,
-              groupId: tab.groupId,
-              url,
-              isActive: false,
-              lastObservedAt: quando,
-            },
-          },
-        });
+        workspaceManager.porAba(workspaceId, tab, url);
         break; // so um agente e dono do opener
       }
     } else if (this.abasAdotadas.has(openerTabId)) {
@@ -713,6 +695,8 @@ class BridgeClient {
     const limite = Date.now() - janela;
     for (const [clientId, quando] of [...this.ultimoComando]) {
       if (quando > limite) continue;
+      // Espera longa (wait_for_text de 10 min) e trabalho, nao abandono.
+      if ([...this.emVoo.values()].some((v) => v.cmd.clientId === clientId)) continue;
       if (!this.workspaceByClient.has(clientId)) {
         this.ultimoComando.delete(clientId);
         continue;
@@ -733,11 +717,17 @@ class BridgeClient {
     this.ws = null;
   }
 
+  private conectando = false;
+  /** Hub caiu: prazo antes de fechar as abas dos agentes. */
+  private carencia: ReturnType<typeof setTimeout> | null = null;
+
   private async connect(): Promise<void> {
-    if (this.stopped || this.online) return;
+    if (this.stopped || this.online || this.conectando) return;
     if (this.ws?.readyState === WebSocket.CONNECTING) return;
 
-    const token = await this.getToken();
+    // Trava: duas chamadas juntas abriam dois sockets, e o fechamento do primeiro derrubava o estado do segundo.
+    this.conectando = true;
+    const token = await this.getToken().finally(() => { this.conectando = false; });
     if (!token) {
       console.warn('[Bridge] sem token de pareamento — cole o token no painel da extensao');
       // Sem token nao ha o que tentar: repouso direto (o token novo acorda sozinho).
@@ -763,10 +753,6 @@ class BridgeClient {
       ws.send(JSON.stringify({ type: 'hello', role: 'extension', token, perfil, instanceId }));
       console.log(`[Bridge] conectada ao hub — perfil "${perfil}"`);
       void this.broadcastStatus(true);
-      // Sobra de execucao anterior: aba que a propria ponte abriu e ficou sem dono.
-
-
-      void this.limparAbasOrfas();
     };
 
     ws.onmessage = (event) => {
@@ -774,18 +760,20 @@ class BridgeClient {
     };
 
     ws.onclose = () => {
-      if (this.ws === ws) this.ws = null;
+      if (this.ws !== ws) return; // conexao velha, ja trocada: o estado e da nova
+      this.ws = null;
       this.pararKeepaliveWs();
       const foiAcolhido = this.acolhido;
       this.acolhido = false;
       if (abriu) {
-        // Havia conexao de verdade: avisa o painel e solta os workspaces (a aba do
-        // usuario fica intacta; so aba aberta pela ponte e fechada). Tentativa que
-        // nunca abriu nao tem nada a soltar nem a avisar.
+        // O hub e a sessao de agente que subiu primeiro: fechar AQUELE chat fechava as abas de todos os outros,
+        // inclusive um cadastro do PJe esperando assinatura (24/12/2026). Outro agente assume em ~1 s com o mesmo
+        // clientId, entao so se fecha o que continuar sem dono depois do prazo.
         this.peersLista = [];
         this.aoMudarEstado();
         void this.broadcastStatus(false);
-        void this.encerrarTodos();
+        if (this.carencia) clearTimeout(this.carencia);
+        this.carencia = setTimeout(() => { this.carencia = null; void this.encerrarTodos(); }, CARENCIA_DO_HUB_MS);
       }
       // So conta como conexao boa quem o hub acolheu (welcome sem erro). Token errado
       // ou perfil em uso abre e fecha na hora: isso e falha, com backoff e repouso.
@@ -801,6 +789,9 @@ class BridgeClient {
   /** O hub aceitou o hello: a conexao e de verdade. Zera backoff e falhas e sai do repouso. */
   private aoAcolher(): void {
     this.acolhido = true;
+    if (this.carencia) { clearTimeout(this.carencia); this.carencia = null; }
+    // Da tempo de todos voltarem ao hub novo e fecha so o que ficou sem dono.
+    setTimeout(() => { void this.encerrarAusentes(); }, 15_000);
     this.falhasSeguidas = 0;
     this.reconnectDelay = RECONNECT_MIN_MS;
     if (this.repouso) {
@@ -846,13 +837,13 @@ class BridgeClient {
   /**
    * Nome do perfil que esta extensao apresenta ao hub. `chrome.storage.local`
    * e por PERFIL do Chrome (cada instalacao tem o seu), entao basta ler um
-   * valor gravado pelo usuario no painel da extensao. Sem nada salvo, cai
+   * valor gravado pelo usuário no painel da extensao. Sem nada salvo, cai
    * em "padrao" — a instalacao existente (a pessoal) nunca precisa configurar
    * nada para continuar funcionando exatamente como hoje.
    *
    * Por que nao `chrome.identity.getProfileUserInfo`: pede uma permissao nova
    * no manifest so para isto, e devolveria o e-mail da conta Google logada no
-   * Chrome — nem sempre e o dado que o usuario quer usar como nome de
+   * Chrome — nem sempre e o dado que o usuário quer usar como nome de
    * perfil (ele pode nao estar logado, ou querer um nome mais claro que o
    * e-mail, ex.: "trabalho"). Um campo de texto no painel resolve sem
    * permissao nova e da controle total do nome a quem vai chamar por ele.
@@ -907,12 +898,18 @@ class BridgeClient {
       if (espera) { this.consumoPendente.delete(m.id!); espera(m.dados ?? null); }
       return;
     }
+    if (msg.type === 'cancelar') {
+      // O servidor desistiu deste comando (prazo, agente saiu): o que ainda nao foi despachado nao sai mais.
+      const voo = this.emVoo.get((msg as { id?: string }).id ?? '');
+      if (voo) { this.cancelados.add(voo.cmd.id); voo.cancelar(); }
+      return;
+    }
     if (msg.type !== 'cmd') return;
     await this.comandoRastreado(msg as BridgeCommand);
   }
 
   /**
-   * Porta de entrada de todo comando: barra quem o usuario parou, registra o
+   * Porta de entrada de todo comando: barra quem o usuário parou, registra o
    * comando como "em voo" (icone, painel, "Parar tudo") e o corre contra a
    * promessa de cancelamento — `pararTudo()` resolve esta e o agente ja recebeu
    * o erro, mesmo que o trabalho la dentro demore a perceber que as abas sumiram.
@@ -962,19 +959,6 @@ class BridgeClient {
       });
       return;
     }
-    if (cmd.action === 'cap_decisao_teste_admin') {
-      // So teste (v6.1 f). 'ligar'/'desligar': decisao simulada em host local (nada vai ao Windows). 'negar': aperta o
-      // botao NEGAR / CANCELAR (indice 1) de uma decisao. NAO existe 'aprovar' de proposito: aprovar e clique humano.
-      const pd = (cmd.args?.params ?? {}) as { modo?: string; id?: string };
-      if (pd.modo === 'ligar' || pd.modo === 'desligar') await ligarModoTesteDecisao(pd.modo === 'ligar');
-      else if (pd.modo === 'negar') {
-        const nid = pd.id ? await notificacaoDaDecisao(pd.id) : undefined;
-        if (!nid) { this.reply(cmd, false, undefined, 'cap_decisao_teste_admin: decisao sem notificacao.'); return; }
-        await tratarBotao(nid, 1);
-      } else { this.reply(cmd, false, undefined, 'cap_decisao_teste_admin: modo invalido (ligar, desligar, negar).'); return; }
-      this.reply(cmd, true, { modoTeste: await modoTesteDecisaoLigado() });
-      return;
-    }
     if (cmd.action === 'cap_liberar_admin') {
       this.reply(cmd, true, { liberados: await this.liberarAgentes() });
       return;
@@ -991,6 +975,7 @@ class BridgeClient {
       await Promise.race([this.executarComando(cmd), cancelada]);
     } finally {
       this.emVoo.delete(cmd.id);
+      if (this.workspaceByClient.has(cmd.clientId)) this.ultimoComando.set(cmd.clientId, Date.now());
       this.aoMudarEstado();
     }
   }
@@ -1074,7 +1059,6 @@ class BridgeClient {
               tabId: tab.id,
               url: tab.url,
               title: tab.title,
-              groupId: tab.groupId,
               windowId: tab.windowId,
             };
           }),
@@ -1084,9 +1068,6 @@ class BridgeClient {
           data: {
             workspaceId: ws.workspaceId,
             nome: ws.name,
-            tabGroupId: ws.tabGroupId,
-            agrupado: ws.tabGroupId !== chrome.tabGroups.TAB_GROUP_ID_NONE,
-
             activeTabId: ws.activeTabId,
             modo: this.somenteLeitura.has(cmd.clientId) ? 'somente leitura (aba do usuario)' : 'acao (aba propria)',
             abaPropria: this.abaPropriaDoCliente.get(cmd.clientId),
@@ -1103,6 +1084,7 @@ class BridgeClient {
 
     let soltarIndicador: (() => void) | null = null;
     let soltarVez: (() => void) | undefined;
+    let soltarDialogo: (() => void) | undefined;
     try {
       const wsDaSessao = await this.resolveWorkspace(cmd.clientId, cmd.name, cmd.action);
 
@@ -1111,7 +1093,7 @@ class BridgeClient {
       // tinham o MESMO clientId e caiam na MESMA aba — 7 em paralelo, um
       // navegando enquanto o outro anexava arquivo. Com `aba`, o comando age
       // naquela aba e so nele: a aba "da sessao" nao muda. So vale aba que a
-      // ponte abriu para esta sessao — aba do usuario nunca entra por aqui.
+      // ponte abriu para esta sessao — aba do usuário nunca entra por aqui.
       let ws = wsDaSessao;
       let leitura = this.somenteLeitura.has(cmd.clientId);
       const abaPedida = (cmd.args as { aba?: unknown } | undefined)?.aba;
@@ -1149,6 +1131,7 @@ class BridgeClient {
         ref: cmd.args?.target?.agentId,
         params: (cmd.args?.params ?? {}) as Record<string, never>,
         confirm: cmd.args?.confirm === true,
+        ...(typeof cmd.args?.pedido === 'string' ? { pedido: cmd.args.pedido } : {}),
         acao: cmd.action,
         // Obra 20: mesmo sinal que o `if` logo abaixo consulta para barrar por
         // NOME de acao. Capacidade que precisa decidir por CONTEUDO (cap_js,
@@ -1219,12 +1202,6 @@ class BridgeClient {
         // aba (procure "FURO 7b" mais abaixo).
       }
 
-      // open_tab tratado AQUI, antes do motor: `workspaceManager.addTab` faz
-      // `chrome.tabs.create({ url, active: false })` SEM windowId, e para um
-      // service worker "janela atual" e a focada — a do usuario (achado 1 da
-      // obra 08, medido em 05/09/2026: aba nova nasceu numa janela diferente
-      // de `janelaDaPonte`). `abrirAbaPropria()` ja cria no lugar certo e ja
-      // marca `abasCriadasPelaPonte` — reusa-la em vez de consertar `addTab`.
       if (cmd.action === 'navigate') {
         const recusa = await this.recusaSessaoUnica(cmd.args?.params?.url as string | undefined, ws.activeTabId);
         if (recusa) { await this.responder(cmd, ctx, { ok: false, error: recusa }); return; }
@@ -1235,29 +1212,34 @@ class BridgeClient {
           const url = cmd.args?.params?.url as string | undefined;
           const recusa = await this.recusaSessaoUnica(url, ws.activeTabId);
           if (recusa) { await this.responder(cmd, ctx, { ok: false, error: recusa }); return; }
+          // Abrir aba ja numa url e navegar: mesmo freio (banco) e mesmo ritmo (tribunal) do navigate.
+          const banco = hostFinanceiro(url);
+          if (url) {
+            const v = await avaliar({ type: 'navigate', params: { url } }, ws, cmd.args?.confirm === true);
+            if (!v.permitido) { await this.responder(cmd, ctx, { ok: false, error: `[bloqueado] ${v.motivo}` }); return; }
+            await esperarRitmo(url);
+          }
           const branca = this.brancaDoCliente.get(cmd.clientId);
           this.brancaDoCliente.delete(cmd.clientId);
           const tab = branca !== undefined && branca === ws.activeTabId && await this.tabAlive(branca)
             ? await chrome.tabs.get(branca)
             : await this.abrirAbaPropria();
           const novaId = tab.id!;
-          if (url) await chrome.tabs.update(novaId, { url });
-
-          workspaceManager.update(ws.workspaceId, {
-            tabs: {
-              ...ws.tabs,
-              [novaId]: {
-                tabId: novaId,
-                windowId: tab.windowId,
-                groupId: tab.groupId,
-                url: url ?? tab.url ?? 'about:blank',
-                isActive: true,
-                lastObservedAt: Date.now(),
-              },
-            },
-          });
+          if (banco) liberarFinanceiro(novaId, banco); // ja passou pelo freio acima
+          workspaceManager.porAba(ws.workspaceId, tab, url);
           workspaceManager.switchActiveTab(ws.workspaceId, novaId);
           ws.activeTabId = novaId;
+          // Navega pelo mesmo caminho do browser_navigate e so volta com a pagina la: antes voltava com a aba ainda em
+          // branco, e a leitura seguinte pegava about:blank. Login e captcha da pagina nova tambem sao avisados.
+          ctx.tabId = novaId;
+          ctx.ws = ws;
+          if (url) {
+            const r = await executionEngine.run({ type: 'navigate', params: { url } }, { ...ws, activeTabId: novaId });
+            if (!r.success) {
+              await this.responder(cmd, ctx, { ok: true, data: { newTabId: novaId, aviso: `a aba abriu, mas a pagina nao carregou direito: ${r.error}` } });
+              return;
+            }
+          }
 
           await this.responder(cmd, ctx, { ok: true, data: { newTabId: novaId } });
         } catch (err) {
@@ -1302,9 +1284,27 @@ class BridgeClient {
       // a janela vira 0x0, o hit-test responde "nao ha no" para qualquer ponto
       // e o clique cai no vazio — o freio nem tem o que examinar. Minimizar a
       // janela e natural (ela atrapalha), entao quem se ajeita e a ponte.
+      // alert/confirm aberto: a pagina nao responde a mais nada. Conferir ANTES da fila e de medir a janela; medir
+      // primeiro prendia o comando por 60 s em vez de contar ao agente que ha uma pergunta na tela.
+      const pergunta = cmd.action === 'cap_dialogo' ? null : dialogoAberto(ws.activeTabId);
+      if (pergunta) { await this.responder(cmd, ctx, { ok: false, error: pergunta }); return; }
+      // E se a pergunta abrir NO MEIO deste comando, ele nao termina ate alguem responder: conta ao agente em 1 s e
+      // segue; o trabalho preso acaba sozinho quando a resposta vier, sem mais ninguem para ouvir.
+      if (cmd.action !== 'cap_dialogo') {
+        const aba = ws.activeTabId;
+        soltarDialogo = quandoAbrirDialogo(aba, () => setTimeout(() => {
+          const p = dialogoAberto(aba);
+          const voo = this.emVoo.get(cmd.id);
+          if (!p || !voo) return;
+          this.reply(cmd, false, undefined, `${p} (abriu durante ${cmd.action}, que pode ja ter feito efeito)`);
+          this.cancelados.add(cmd.id);
+          voo.cancelar();
+        }, 1_000));
+      }
       const daFrente = ACOES_DA_FRENTE.has(cmd.action);
       if (daFrente) soltarVez = await this.pegarVez(ws.activeTabId, () => this.prorrogar(cmd));
-      await this.garantirJanelaDesenhada(ws.activeTabId, daFrente);
+      // Com alert/confirm aberto a pagina nao responde, e medir o layout prenderia justo quem vai responder a ele.
+      if (cmd.action !== 'cap_dialogo') await this.garantirJanelaDesenhada(ws.activeTabId, daFrente);
 
       let resultado: Resultado;
       try {
@@ -1320,7 +1320,7 @@ class BridgeClient {
         if (molduraRef?.strategy === 'moldura-ref') {
           resultado = await this.agirNaMoldura(cmd, ws, String(molduraRef.ref ?? ''));
         } else if (cmd.action.startsWith('cap_')) {
-          const dado = await this.comAbaPronta(cmd.action, ws, () => this.executarCapacidade(cmd, ws, ctx));
+          const dado = await this.comAbaPronta(cmd.action, ws, () => this.executarCapacidade(cmd, ws, ctx), cmd.id);
           resultado = { ok: true, data: dado };
         } else {
           const action = {
@@ -1381,10 +1381,9 @@ class BridgeClient {
 
           const veredito = await avaliar(action, ws, cmd.args?.confirm === true, alvo);
           if (!veredito.permitido) {
-            this.avisarSeEspera(ws.activeTabId, veredito, action);
             resultado = { ok: false, error: `[bloqueado] ${veredito.motivo}` };
           } else {
-            const result = await this.comAbaPronta(cmd.action, ws, () => executionEngine.run(action, ws, resolucao));
+            const result = await this.comAbaPronta(cmd.action, ws, () => executionEngine.run(action, ws, resolucao), cmd.id);
 
             // FURO 7b (ver comentario "Alvo e da ponte" la em cima, ~linha
             // 585): so agora, com `result.success` confirmando que o motor
@@ -1426,7 +1425,6 @@ class BridgeClient {
             // `abasCriadasPelaPonte` DEPOIS do resultado do motor morava aqui;
             // saiu junto, senao seria comentario mentindo sobre codigo morto.
 
-            // TODO: registrar no auditLogger com o formato AuditEvent correto.
             resultado = result.success ? { ok: true, data: result.data } : { ok: false, error: result.error };
           }
         }
@@ -1443,27 +1441,8 @@ class BridgeClient {
       this.reply(cmd, false, undefined, err instanceof Error ? err.message : String(err));
     } finally {
       soltarVez?.();
+      soltarDialogo?.();
       soltarIndicador?.();
-    }
-  }
-
-  /**
-   * O freio barrou e a saida e o usuario: ou a acao pede a confirmacao dele
-   * (`confirmavel`), ou e campo de senha, que so ele digita. Aviso do Windows nos dois.
-   */
-  private avisarSeEspera(
-    tabId: number, veredito: { confirmavel?: boolean; motivo?: string; decisaoId?: string }, action?: PlannedAction,
-  ): void {
-    // Navegacao barrada (banco): o site que importa e o DESTINO, nao a aba em que o agente esta.
-    let destino: string | undefined;
-    if (action?.type === 'navigate') {
-      try { destino = new URL(String(action.params?.url ?? '')).host || undefined; } catch { /* url invalida */ }
-    }
-    if (veredito.confirmavel) {
-      // v6.1 (f): com decisao aberta o aviso ja saiu, com botoes (policy.avaliar); nao repete.
-      if (!veredito.decisaoId) void avisarEspera(tabId, 'ação barrada pede sua confirmação', destino);
-    } else if (/senha/i.test(veredito.motivo ?? '')) {
-      void avisarEspera(tabId, 'campo de senha: só você pode digitar');
     }
   }
 
@@ -1486,7 +1465,6 @@ class BridgeClient {
     const action = { type: acao, target: undefined, params: cmd.args?.params } as unknown as PlannedAction;
     const veredito = await avaliar(action, ws, cmd.args?.confirm === true, r.alvo);
     if (!veredito.permitido) {
-      this.avisarSeEspera(tabId, veredito);
       return { ok: false, error: `[bloqueado] ${veredito.motivo}` };
     }
     try {
@@ -1519,10 +1497,17 @@ class BridgeClient {
     for (const g of ganchos()) {
       if (!g.depois) continue;
       try {
-        r = await g.depois(ctx, r);
+        const antes = r;
+        r = abasRecebendoArquivo.has(ctx.tabId)
+          ? await Promise.race([g.depois(ctx, r), new Promise<Resultado>((ok) => { setTimeout(() => ok(antes), 250); })])
+          : await g.depois(ctx, r);
       } catch (err) {
         console.warn('[Bridge] gancho "depois" falhou:', err);
       }
+    }
+
+    if (r.ok && abasRecebendoArquivo.has(ctx.tabId) && r.data && typeof r.data === 'object' && !Array.isArray(r.data)) {
+      r = { ...r, data: { ...r.data, arquivo_chegando: 'chame browser_download_wait antes de qualquer outra coisa nesta aba' } };
     }
 
     // Obra 17: registra a ultima acao do agente para o painel "Agentes agora",
@@ -1570,7 +1555,7 @@ class BridgeClient {
   }
 
   /**
-   * Zeragem unica (21/10/2026, pedido do usuario): os numeros dos testes da v6 saem do
+   * Zeragem unica (21/10/2026, pedido do usuário): os numeros dos testes da v6 saem do
    * painel para ele ver so uso real daqui em diante. Roda uma vez por instalacao (flag em
    * storage.local) e usa o mesmo caminho do botao, menos o arquivo do servidor.
    */
@@ -1748,7 +1733,7 @@ class BridgeClient {
 
   /**
    * Site de sessao unica (01/11/2026): a segunda aba do WhatsApp Web derruba a do
-   * usuario. Abrir ou navegar ate ele com outra aba ja aberta e recusado,
+   * usuário. Abrir ou navegar ate ele com outra aba ja aberta e recusado,
    * apontando a aba existente.
    */
   private async recusaSessaoUnica(url: string | undefined, abaAtual: number): Promise<string | null> {
@@ -1773,7 +1758,8 @@ class BridgeClient {
       id: cmd.id,
       clientId: cmd.clientId,
       ok,
-      ...(ok ? { result } : { error: error || 'acao falhou sem mensagem' }),
+      // Senha do cofre usada ha pouco nunca volta ao agente (campo lido por JS, corpo de rede, URL).
+      ...(ok ? { result: limparResposta(result) } : { error: limparResposta(error || 'acao falhou sem mensagem') }),
     }));
   }
 
@@ -1834,13 +1820,8 @@ class BridgeClient {
       let novo: AgentWorkspace;
       if (ws && irmas.length) {
         const tab = await this.abrirAbaPropria();
-        const tabs = { ...ws.tabs };
-        if (abaMorta !== undefined) delete tabs[abaMorta];
-        tabs[tab.id!] = {
-          tabId: tab.id!, windowId: tab.windowId, groupId: tab.groupId,
-          url: tab.url ?? 'about:blank', isActive: true, lastObservedAt: Date.now(),
-        };
-        workspaceManager.update(ws.workspaceId, { tabs });
+        if (abaMorta !== undefined) workspaceManager.tirarAba(ws.workspaceId, abaMorta);
+        workspaceManager.porAba(ws.workspaceId, tab);
         workspaceManager.switchActiveTab(ws.workspaceId, tab.id!);
         this.workspaceByClient.set(clientId, ws.workspaceId);
         this.abaPropriaDoCliente.set(clientId, tab.id!);
@@ -1870,21 +1851,33 @@ class BridgeClient {
       );
     }
 
-    return this.criarWorkspace(clientId);
+    const novo = await this.criarWorkspace(clientId);
+    // A faxina ou uma queda soltou a aba dele: quem ia LER a pagina antiga precisa saber, senao le about:blank e
+    // conclui coisa errada. Quem ja vai abrir outra pagina segue direto.
+    const perdeu = this.perdeuAba.get(clientId);
+    this.perdeuAba.delete(clientId);
+    if (perdeu && !ACOES_QUE_NAO_DEPENDEM_DA_PAGINA.has(acao ?? '')) {
+      throw new Error(`[aba trocou] ${perdeu} Abri outra em branco (${novo.activeTabId}): navegue de novo antes de ler ou clicar.`);
+    }
+    return novo;
   }
 
-  private async criarWorkspace(clientId: string): Promise<AgentWorkspace> {
-    const tab = await this.abrirAbaPropria();
-    const ws = await workspaceManager.create({
-      goal: 'ponte MCP',
-      name: NOME_WORKSPACE,
-      tabId: tab.id!,
-      provider: NO_PROVIDER,
-      mode: 'task',
-    });
-    this.workspaceByClient.set(clientId, ws.workspaceId);
-    this.abaPropriaDoCliente.set(clientId, tab.id!);
-    return ws;
+  /** Agente que ficou sem aba por faxina ou queda, e o motivo que ele ouve uma vez. */
+  private perdeuAba = new Map<string, string>();
+  private criando = new Map<string, Promise<AgentWorkspace>>();
+  /** Um por agente: dois subagentes mandando o primeiro comando juntos criavam dois, e um ficava orfao. */
+  private criarWorkspace(clientId: string): Promise<AgentWorkspace> {
+    const ja = this.criando.get(clientId);
+    if (ja) return ja;
+    const p = (async () => {
+      const tab = await this.abrirAbaPropria();
+      const ws = await workspaceManager.create(NOME_WORKSPACE, tab);
+      this.workspaceByClient.set(clientId, ws.workspaceId);
+      this.abaPropriaDoCliente.set(clientId, tab.id!);
+      return ws;
+    })().finally(() => { this.criando.delete(clientId); });
+    this.criando.set(clientId, p);
+    return p;
   }
 
   /** Aba nova para um agente, dentro da janela da ponte. */
@@ -1909,7 +1902,14 @@ class BridgeClient {
    * para ela nao fechar quando o ultimo agente sair — senao abriria e fecharia
    * (e piscaria) a cada sessao.
    */
-  private async janelaDaPonte(): Promise<number> {
+  private janelaDaPonte(): Promise<number> {
+    // Uma abertura por vez: dois agentes sem janela abriam duas.
+    this.abrindoJanela ??= this.acharOuAbrirJanela().finally(() => { this.abrindoJanela = null; });
+    return this.abrindoJanela;
+  }
+  private abrindoJanela: Promise<number> | null = null;
+
+  private async acharOuAbrirJanela(): Promise<number> {
     const { janelaDaPonte, janelaDaPonteBounds: bounds } = await chrome.storage.local.get([
       'janelaDaPonte', 'janelaDaPonteBounds',
     ]);
@@ -1937,7 +1937,7 @@ class BridgeClient {
       ...(comPosicao && b?.top !== undefined && { top: b.top }),
     });
     let janela: chrome.windows.Window | undefined;
-    // O usuario quer a ponte SEMPRE minimizada (30/09/2026): nasce assim, sem
+    // O usuário quer a ponte SEMPRE minimizada (30/09/2026): nasce assim, sem
     // abrir na tela nem piscar. Funciona porque `garantirJanelaDesenhada` da
     // layout a pagina por emulacao. So se o Chrome recusar nascer minimizada e
     // que cai no jeito antigo (abre com foco e devolve).
@@ -1945,8 +1945,6 @@ class BridgeClient {
       janela = await chrome.windows.create({ url: 'about:blank', type: 'normal', state: 'minimized' });
       if (janela?.id !== undefined) {
         await chrome.storage.local.set({ janelaDaPonte: janela.id });
-        this.abaAncora = janela.tabs?.[0]?.id;
-        this.guardarAncora();
         return janela.id;
       }
     } catch (err) {
@@ -1962,8 +1960,6 @@ class BridgeClient {
     if (janela?.id === undefined) throw new Error('nao consegui abrir a janela da ponte');
 
     await chrome.storage.local.set({ janelaDaPonte: janela.id });
-    this.abaAncora = janela.tabs?.[0]?.id;
-    this.guardarAncora();
 
     // Devolve o foco para onde o usuario estava. `focused: true` foi so para pintar.
     if (focoAnterior !== undefined && focoAnterior !== janela.id) {
@@ -2011,23 +2007,13 @@ class BridgeClient {
     await debuggerManager.attach(id).catch(() => {
       // Ja pode estar anexado de uma adocao anterior.
     });
-    workspaceManager.update(ws.workspaceId, {
-      activeTabId: id,
-      tabs: {
-        ...ws.tabs,
-        [id]: {
-          tabId: id,
-          windowId: tab.windowId,
-          groupId: tab.groupId,
-          url: tab.url ?? '',
-          title: tab.title,
-          isActive: true,
-          lastObservedAt: Date.now(),
-        },
-      },
-    });
+    workspaceManager.porAba(ws.workspaceId, tab);
+    workspaceManager.switchActiveTab(ws.workspaceId, id);
     ws.activeTabId = id;
-    this.abasAdotadas.add(id); // aba do usuario nunca e fechada pela ponte
+    // Aba do usuario nunca e fechada pela ponte. A que a PROPRIA ponte abriu nao vira "do usuario" por ter sido
+    // escolhida aqui: marcada assim, a faxina a fechava com o cadastro dentro e browser_entregar_aba a recusava.
+    const daPonte = this.abasCriadasPelaPonte.has(id);
+    if (!daPonte) this.abasAdotadas.add(id);
 
     if (permitirAcao) {
       this.somenteLeitura.delete(clientId);
@@ -2035,6 +2021,10 @@ class BridgeClient {
         + 'Ela nao sera fechada ao sair.';
     }
     this.somenteLeitura.add(clientId);
+    if (daPonte) {
+      return `lendo a aba da ponte "${tab.title}" (${tab.url}) em modo SOMENTE LEITURA. Se ela e sua e voce quer agir nela, `
+        + 'use browser_tab_switch com este tabId; para voltar a sua, browser_use_own_tab.';
+    }
     return `lendo a aba do usuario "${tab.title}" (${tab.url}) em modo SOMENTE LEITURA: `
       + 'navegar, clicar e digitar estao barrados aqui. Se ele pedir para agir nela, repita '
       + 'com permitir_acao: true. Para trabalhar sem incomodar, browser_use_own_tab.';
@@ -2075,25 +2065,12 @@ class BridgeClient {
       case 'cap_use_own_tab': {
         // Volta para a aba propria do agente na janela da ponte, onde ele pode
         // navegar e clicar a vontade sem encostar no que o usuario esta vendo.
-        this.somenteLeitura.delete(cmd.clientId);
         let propria = this.abaPropriaDoCliente.get(cmd.clientId);
         if (propria === undefined || !(await this.tabAlive(propria))) {
           const nova = await this.abrirAbaPropria();
           propria = nova.id!;
           this.abaPropriaDoCliente.set(cmd.clientId, propria);
-          workspaceManager.update(ws.workspaceId, {
-            tabs: {
-              ...ws.tabs,
-              [propria]: {
-                tabId: propria,
-                windowId: nova.windowId,
-                groupId: nova.groupId,
-                url: nova.url ?? '',
-                isActive: true,
-                lastObservedAt: Date.now(),
-              },
-            },
-          });
+          workspaceManager.porAba(ws.workspaceId, nova);
         }
         await debuggerManager.attach(propria).catch(() => {});
         // Medido na obra 08 (05/09/2026): reativar SO no bookkeeping interno
@@ -2105,8 +2082,10 @@ class BridgeClient {
         // onCreated`/`aoCriarAba` dependem de `chrome.tabs.active` bater com
         // `ws.activeTabId` para atribuir a filha ao agente certo.
         await chrome.tabs.update(propria, { active: true }).catch(() => {});
-        workspaceManager.update(ws.workspaceId, { activeTabId: propria });
+        workspaceManager.switchActiveTab(ws.workspaceId, propria);
         ws.activeTabId = propria;
+        // So aqui: se abrir a aba falhasse antes, o agente ficaria na do usuario ja sem a trava de leitura.
+        this.somenteLeitura.delete(cmd.clientId);
         return `de volta a sua aba propria (${propria}), na janela da ponte. Aqui pode navegar e clicar.`;
       }
 
@@ -2178,7 +2157,7 @@ class BridgeClient {
         return this.executarCapacidade({ ...cmd, action: 'cap_use_current_tab' }, ws, ctx);
 
       // Incidente do PJe (11/09/2026): agente terminou tarefa que fica
-      // esperando o usuario (assinar, conferir, decidir) e chama isto ANTES
+      // esperando o usuário (assinar, conferir, decidir) e chama isto ANTES
       // de ficar 5 min sem mandar comando — senao a faxina por ociosidade
       // fecharia a aba com o cadastro pronto. Ver `entregarTabAoUsuario`.
       case 'cap_entregar_aba': {
@@ -2186,58 +2165,42 @@ class BridgeClient {
         if (!Number.isFinite(alvo)) {
           throw new Error('cap_entregar_aba: tabId invalido.');
         }
-        if (this.abasAdotadas.has(alvo)) {
-          throw new Error(
-            `a aba ${alvo} ja e do usuario (adotada por browser_use_current_tab/browser_use_tab) — `
-            + 'nao ha o que entregar, ela ja nao e sua.',
-          );
+        const tab = await chrome.tabs.get(alvo).catch(() => null);
+        if (!tab) throw new Error(`a aba ${alvo} ja nao existe.`);
+        const { janelaDaPonte } = await chrome.storage.local.get('janelaDaPonte');
+        if (this.abasAdotadas.has(alvo) && tab.windowId !== janelaDaPonte) {
+          return `a aba ${alvo} ja esta com o usuário, na janela dele. Nada a fazer.`;
         }
-        if (!this.abasCriadasPelaPonte.has(alvo) || !(alvo in ws.tabs)) {
+        if (!(this.abasCriadasPelaPonte.has(alvo) || this.abasAdotadas.has(alvo)) || !(alvo in ws.tabs)) {
           throw new Error(
             `a aba ${alvo} nao e sua aba propria (aberta pela ponte para voce) — so posso entregar `
             + 'aba que e sua. Aba de outro agente eu recuso.',
           );
         }
 
-        const tab = await chrome.tabs.get(alvo).catch(() => null);
-        if (!tab) throw new Error(`a aba ${alvo} ja nao existe.`);
-
         const { windowId } = await this.entregarTabAoUsuario(alvo, tab, 'tool', cmd.clientId, ws.workspaceId);
+        workspaceManager.tirarAba(ws.workspaceId, alvo);
 
-        const { [alvo]: _removida, ...tabsRestantes } = ws.tabs;
-        ws.tabs = tabsRestantes;
-        workspaceManager.update(ws.workspaceId, { tabs: tabsRestantes });
-
-        let mensagemNova = ' Voce ficou sem aba propria — abra uma nova com browser_use_own_tab se precisar.';
-        if (this.abaPropriaDoCliente.get(cmd.clientId) === alvo) {
+        // Se era a aba em que ele estava, ele precisa de outra: ficar nela era seguir clicando no que ja entregou.
+        let mensagemNova = '';
+        if (this.abaPropriaDoCliente.get(cmd.clientId) === alvo || workspaceManager.get(ws.workspaceId)?.activeTabId === alvo) {
           const nova = await this.abrirAbaPropria();
           this.abaPropriaDoCliente.set(cmd.clientId, nova.id!);
-          const comNova = {
-            ...ws.tabs,
-            [nova.id!]: {
-              tabId: nova.id!,
-              windowId: nova.windowId,
-              groupId: nova.groupId,
-              url: nova.url ?? 'about:blank',
-              isActive: true,
-              lastObservedAt: Date.now(),
-            },
-          };
-          ws.tabs = comNova;
+          workspaceManager.porAba(ws.workspaceId, nova);
+          workspaceManager.switchActiveTab(ws.workspaceId, nova.id!);
           ws.activeTabId = nova.id!;
-          workspaceManager.update(ws.workspaceId, { activeTabId: nova.id!, tabs: comNova });
           mensagemNova = ` Abri uma aba propria nova (${nova.id}) para voce continuar.`;
         }
 
-        return `aba ${alvo} entregue ao usuario — saiu do meu controle, nenhuma faxina fecha ela `
+        return `aba ${alvo} entregue ao usuário — saiu do meu controle, nenhuma faxina fecha ela `
           + `mais. Esta ativa na janela ${windowId}.${mensagemNova}`;
       }
 
       // USO DE TESTE — nao aparece em nenhum tool description nem e algo que
       // um agente normal saberia chamar (so existe em `bridge-server/test/`).
       // Fecha QUALQUER tabId, sem checar dono, para o teste de
-      // `browser_entregar_aba` conseguir limpar a aba que entregou "ao Dr.
-      // usuario" (uma aba de teste de verdade) sem deixar lixo na janela dele.
+      // `browser_entregar_aba` conseguir limpar a aba que entregou "ao 
+      // usuário" (uma aba de teste de verdade) sem deixar lixo na janela dele.
       // Ver docs/obra-20260904 (obra "entregar aba", 11/09/2026).
       case 'cap_fechar_aba_admin': {
         const alvo = Number(p.tabId);
@@ -2275,10 +2238,11 @@ class BridgeClient {
    * para frente so durante a acao e devolve o foco em seguida. Desligado por
    * padrao; liga-se so se o teste com janela coberta mostrar que precisa.
    */
-  private comAbaPronta<T>(action: string, ws: AgentWorkspace, fn: () => Promise<T>): Promise<T> {
+  private comAbaPronta<T>(action: string, ws: AgentWorkspace, fn: () => Promise<T>, cmdId?: string): Promise<T> {
     if (!exigeAbaPintada(action)) return fn();
 
     const executar = async (): Promise<T> => {
+      if (cmdId && this.cancelados.has(cmdId)) throw new Error('comando cancelado antes de comecar: nada foi feito');
       let focoAnterior: number | undefined;
       try {
         const tab = await chrome.tabs.get(ws.activeTabId);
@@ -2307,14 +2271,16 @@ class BridgeClient {
       }
     };
 
-    // 07/12/2026: um clique que abriu caixa de confirmacao (confirm) fica preso ate alguem responder,
-    // e segurava a fila de TODAS as abas por 20+ min. Agora o proximo espera o anterior no maximo
-    // FILA_INPUT_TETO_MS; depois segue sozinho (o preso continua esperando a resposta dele).
+    // Um por vez. Quem tem a vez a solta sozinho em FILA_INPUT_TETO_MS: um clique preso numa caixa de confirmacao
+    // segurava a fila de TODAS as abas por mais de 20 min (07/12/2026).
+    let soltar!: () => void;
+    const minha = new Promise<void>((r) => { soltar = r; });
     const anterior = this.filaInput;
-    const vez = Promise.race([anterior, new Promise((r) => setTimeout(r, FILA_INPUT_TETO_MS))]);
-    const nesta = vez.then(executar, executar);
-    this.filaInput = nesta.catch(() => {}); // erro de um nao trava a fila dos outros
-    return nesta;
+    this.filaInput = anterior.then(() => minha);
+    return anterior.then(async () => {
+      const teto = setTimeout(soltar, FILA_INPUT_TETO_MS);
+      try { return await executar(); } finally { clearTimeout(teto); soltar(); }
+    });
   }
 
   /**
@@ -2334,7 +2300,7 @@ class BridgeClient {
       }
 
       const orfas = [...this.abasCriadasPelaPonte]
-        .filter((id) => !comDono.has(id) && id !== this.abaAncora);
+        .filter((id) => !comDono.has(id));
       for (const id of orfas) {
         this.abasCriadasPelaPonte.delete(id);
         await chrome.tabs.remove(id).catch(() => {});
@@ -2376,24 +2342,24 @@ class BridgeClient {
     clientId: string,
     workspaceId: string | undefined,
   ): Promise<{ windowId: number }> {
-    this.abasCriadasPelaPonte.delete(tabId);
-    this.abasAdotadas.delete(tabId); // por seguranca — aba entregue nao e "adotada", e do usuario mesmo
     this.apagarIndicadorJa(tabId);
     await debuggerManager.detach(tabId).catch(() => {});
 
     let destino = await this.janelaDoUsuario();
     if (destino !== undefined) {
-      await chrome.tabs.move(tabId, { windowId: destino, index: -1 }).catch(() => {});
+      await chrome.tabs.move(tabId, { windowId: destino, index: -1 });
       await chrome.tabs.update(tabId, { active: true }).catch(() => {});
-      await chrome.windows.update(destino, { focused: true }).catch(() => {});
+      // A faxina entrega sozinha, sem ninguem pedir: nao rouba o foco de quem esta trabalhando.
+      if (origem === 'tool') await chrome.windows.update(destino, { focused: true }).catch(() => {});
     } else {
-      // Nenhuma janela normal do usuario existe — cria uma nova A PARTIR desta
-      // aba (`tabId` em `windows.create` MOVE a aba, nao cria uma em branco
-      // do lado; sem isto sobraria uma aba `about:blank` extra na janela nova).
-      const nova = await chrome.windows.create({ tabId, focused: true });
+      // Nenhuma janela normal do usuario: cria uma A PARTIR desta aba (`tabId` em `windows.create` MOVE a aba).
+      const nova = await chrome.windows.create({ tabId, focused: origem === 'tool' });
       if (nova?.id === undefined) throw new Error('nao consegui abrir janela para entregar a aba');
       destino = nova.id;
     }
+    // So agora: se mover falhar, a aba continua com dono em vez de ficar perdida na janela minimizada.
+    this.abasCriadasPelaPonte.delete(tabId);
+    this.abasAdotadas.delete(tabId);
 
     console.log(`[Bridge] aba ${tabId} entregue ao usuario (origem=${origem}, janela=${destino})`);
     auditLogger.log({
@@ -2421,14 +2387,14 @@ class BridgeClient {
    * workspace`, `encerrarTodos`): fecha somente as abas que a ponte abriu, como
    * sempre. E o caminho que os testes usam para limpar — se ele passasse a
    * entregar, toda aba de teste (example.com etc.) iria parar na janela do
-   * usuario.
+   * usuário.
    *
    * `opts.viaFaxina: true` (SO a faxina por ociosidade, `encerrarOciosos`): e
    * a rede de seguranca do incidente do PJe — agente parou porque TERMINOU e
-   * esta esperando o usuario (assinar, conferir, decidir), nao porque
+   * esta esperando o usuário (assinar, conferir, decidir), nao porque
    * abandonou. Cada aba propria que tiver pagina DE VERDADE (`ehPaginaReal`)
    * e ENTREGUE em vez de fechada; aba em branco ou pagina interna continua
-   * sendo fechada, porque nao ha nada para o usuario achar nela.
+   * sendo fechada, porque nao ha nada para o usuário achar nela.
    */
   private async encerrar(clientId: string, opts?: { viaFaxina?: boolean }): Promise<void> {
     this.somenteLeitura.delete(clientId);
@@ -2436,12 +2402,20 @@ class BridgeClient {
     const workspaceId = this.workspaceByClient.get(clientId);
     if (!workspaceId) return;
     this.workspaceByClient.delete(clientId);
+    this.ultimaAcao.delete(clientId);
+    this.brancaDoCliente.delete(clientId);
+    this.perdeuAba.set(clientId, opts?.viaFaxina
+      ? 'voce ficou 5 min sem usar a ponte e sua aba foi solta (com pagina aberta, ela foi para a janela do usuário).'
+      : 'sua aba foi fechada quando a ponte caiu ou voce saiu.');
+    if (this.perdeuAba.size > 200) this.perdeuAba.delete(this.perdeuAba.keys().next().value!);
 
     const ws = workspaceManager.get(workspaceId);
     if (!ws) return;
 
+    // Aba de outro agente que este so estava lendo continua com o dono dela.
+    const deOutro = (id: number) => [...this.workspaceByClient.values()].some((w) => id in (workspaceManager.get(w)?.tabs ?? {}));
     const proprias = Object.keys(ws.tabs).map(Number)
-      .filter((id) => this.abasCriadasPelaPonte.has(id) && !this.abasAdotadas.has(id));
+      .filter((id) => this.abasCriadasPelaPonte.has(id) && !this.abasAdotadas.has(id) && !deOutro(id));
 
     // Aba do usuario que fica: nao pode ficar com o brilho aceso para sempre.
     for (const id of Object.keys(ws.tabs).map(Number)) this.apagarIndicadorJa(id);
@@ -2452,7 +2426,8 @@ class BridgeClient {
       if (opts?.viaFaxina) {
         const tab = await chrome.tabs.get(id).catch(() => null);
         if (tab && ehPaginaReal(tab.url)) {
-          await this.entregarTabAoUsuario(id, tab, 'faxina', clientId, workspaceId);
+          await this.entregarTabAoUsuario(id, tab, 'faxina', clientId, workspaceId)
+            .catch((err) => console.warn(`[Bridge] nao consegui entregar a aba ${id}:`, err));
           continue;
         }
       }
@@ -2475,8 +2450,6 @@ class BridgeClient {
   }> {
     this.paradoEm = Date.now();
     if (this.cancelados.size > 200) this.cancelados.clear();
-    // v6.1 (f): nenhuma decisao pendente sobrevive, nem aprovacao solta valendo.
-    void cancelarTodasAsDecisoes().catch(() => {});
 
     const emAndamento = [...this.emVoo.values()].filter((e) => e.cmd.id !== exceto);
     const ids = new Set<string>([
@@ -2494,12 +2467,13 @@ class BridgeClient {
           type: 'result', id: e.cmd.id, clientId: e.cmd.clientId, ok: false, error: MSG_PARADO,
         }));
       }
-      this.registrarRecente(e.cmd, false, Date.now() - e.inicio, 'parado pelo usuario');
+      this.registrarRecente(e.cmd, false, Date.now() - e.inicio, 'parado pelo usuário');
       e.cancelar();
     }
 
-    const candidatas = [...this.abasCriadasPelaPonte].filter((id) => id !== this.abaAncora);
+    const candidatas = [...this.abasCriadasPelaPonte];
     this.filaInput = Promise.resolve();
+    this.vezDaJanela.clear();
     // Debugger primeiro: com ele solto, o que sobrou do trabalho nao tem mais CDP para usar.
     // (Fechar a aba antes derrubaria a sessao sozinha e o numero sairia zerado.)
     const debuggersSoltos = await debuggerManager.detachAll();
@@ -2529,7 +2503,7 @@ class BridgeClient {
     };
   }
 
-  /** O usuario liberou os agentes depois de um "Parar tudo". */
+  /** O usuário liberou os agentes depois de um "Parar tudo". */
   async liberarAgentes(): Promise<number> {
     await this.carregarBloqueio();
     const n = this.bloqueados.size;
@@ -2542,7 +2516,7 @@ class BridgeClient {
   /**
    * A lista de agentes parados sobrevive ao service worker dormir e a `bridge_reload`
    * (que o proprio agente parado poderia tentar): fica em chrome.storage.local, e some
-   * em 24 h ou quando o usuario libera.
+   * em 24 h ou quando o usuário libera.
    */
   private bloqueioCarregado: Promise<void> | null = null;
   private carregarBloqueio(): Promise<void> {
@@ -2556,6 +2530,15 @@ class BridgeClient {
       } catch { /* sem storage: segue so com a memoria */ }
     })();
     return this.bloqueioCarregado;
+  }
+
+  /** Depois de uma reconexao: fecha as abas de quem nao voltou, e as que a ponte abriu e ninguem reclama. */
+  private async encerrarAusentes(): Promise<void> {
+    if (!this.online || !this.acolhido) return;
+    const presentes = new Set(this.peersLista.map((p) => p.clientId));
+    if (!presentes.size) return; // hub ainda nao mandou a lista
+    for (const clientId of [...this.workspaceByClient.keys()]) if (!presentes.has(clientId)) await this.encerrar(clientId);
+    await this.limparAbasOrfas();
   }
 
   private async encerrarTodos(): Promise<void> {

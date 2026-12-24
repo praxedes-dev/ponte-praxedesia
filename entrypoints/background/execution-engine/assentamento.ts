@@ -140,7 +140,7 @@ export async function lerContadorDeMutacoes(enviar: Enviar): Promise<number | nu
 
 /**
  * Acompanha o contador entre sondagens: a primeira leitura e so a linha de base; depois, contador
- * diferente (inclusive MENOR, que e documento novo) conta como mudanca — salvo `documentoNovoConta: false`.
+ * diferente (inclusive MENOR, que e documento novo) conta como mudanca ï¿½ salvo `documentoNovoConta: false`.
  */
 export function criarAcompanhante(opcoes: { documentoNovoConta?: boolean } = {}) {
   const documentoNovoConta = opcoes.documentoNovoConta !== false;

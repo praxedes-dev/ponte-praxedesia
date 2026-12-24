@@ -10,15 +10,11 @@ export const TOOLS = [
     },
     action: 'wait_for',
     build: (i) => ({ params: { ms: i.ms } }),
-    timeout: 120_000,
+    timeout: (i) => (Number(i.ms) || 1000) + 15_000,
   },
   {
     name: 'browser_wait_for_text',
-    description:
-      'Espera um texto aparecer (present true) ou sumir (present false) da pagina. Serve para esperar '
-      + 'carregamento acabar. Por padrao so enxerga texto VISIVEL (innerText): texto em display:none, '
-      + 'aba fechada ou acordeao recolhido nao conta. Para achar texto que esta no DOM mas escondido, '
-      + 'use incluir_oculto: true.',
+    description: 'Espera um texto aparecer (present true) ou sumir (present false). So enxerga texto VISIVEL, inclusive em iframe e shadow DOM; para texto escondido no DOM, incluir_oculto: true.',
     inputSchema: {
       type: 'object',
       properties: {

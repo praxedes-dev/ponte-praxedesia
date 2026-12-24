@@ -225,7 +225,8 @@ export const modulo: ModuloCapacidades = {
         }
 
         return comIndicadorEscondido(tabId, async () => {
-          const res = await dm.send<{ data: string }>(tabId, 'Page.captureScreenshot', {
+          // Com a mesma reserva do print inteiro: sem ela, janela minimizada prendia o recorte por 60 s.
+          const res = await dm.capturarComReserva(tabId, {
             format: 'jpeg',
             quality: 80,
             clip: {

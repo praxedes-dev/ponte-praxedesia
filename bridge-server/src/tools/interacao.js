@@ -5,19 +5,7 @@ import { SEMANTIC_TARGET_PROPS, REF_MOLDURA_PROP, buildTarget } from './_comum.j
 export const TOOLS = [
   {
     name: 'browser_click',
-    description:
-      'Clique REAL (mouse de verdade via CDP, isTrusted). Login com usuario e senha ja preenchidos pelo gerenciador de senhas: pode clicar em Entrar/Login/Acessar sem perguntar (o usuário autorizou); nunca digite senha e, em site financeiro, nao clique em login. '
-      + 'Por ref (preferido), por busca semantica, '
-      + 'ou por coordenada x/y quando o alvo nao tem ref na arvore -- ex.: linha de sugestao criada na '
-      + 'hora por um autocomplete. Para a coordenada, meca o elemento com browser_javascript '
-      + '(getBoundingClientRect) e clique no centro. Depois do clique a ponte espera a rede acalmar '
-      + '(ate 2,5 s) -- desligue com esperar:false em pagina que nunca acalma. "ok" do clique quer '
-      + 'dizer que o evento SAIU, nao que a tela mudou; e "requisicoes: 0" e NORMAL em SPA que troca '
-      + 'de tela por hash (#/rota) sem rede -- nao prova que o clique falhou. Para CONFIRMAR o '
-      + 'resultado, passe esperar_texto e/ou esperar_url: a resposta ganha resultado.confirmado '
-      + '(true/false), motivo e url_final. confirmado:false NAO e erro e NAO quer dizer que o clique '
-      + 'nao aconteceu -- quer dizer que a tela nao chegou onde voce esperava no prazo; releia a '
-      + 'pagina antes de clicar de novo.',
+    description: 'Clique real por ref (preferido), por texto/papel, ou por x/y (alvo sem ref: meca com getBoundingClientRect). Rola sozinho ate o alvo e espera a pagina acalmar (ate 2,5 s; esperar:false desliga). A resposta traz "mudou": o que entrou e saiu da tela, a pagina nova, ou "nada visivel mudou" (o clique saiu, mas nao teve efeito visivel). Se o efeito demora, use esperar_texto/esperar_url: vem resultado.confirmado; false nao prova falha, releia antes de clicar de novo.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -87,15 +75,16 @@ export const TOOLS = [
     confirmavel: true,
   },
   {
+    name: 'browser_hover',
+    description: 'Poe o ponteiro em cima de um elemento, sem clicar: menu e dica que so abrem assim. O que abriu vem em "mudou".',
+    inputSchema: { type: 'object', properties: { ...SEMANTIC_TARGET_PROPS } },
+    action: 'cap_hover',
+    build: (i) => ({ params: { target: buildTarget(i) } }),
+    timeout: 30_000,
+  },
+  {
     name: 'browser_type',
-    description:
-      'Escreve num campo e devolve o valor que ficou nele (campo "lido"). Modo "rapido" (padrao) seta o '
-      + 'valor e dispara input/change: serve para a maioria dos campos. Modo "teclado" digita tecla a '
-      + 'tecla com isTrusted, como gente: use em campo que so reage ao ATO de digitar (autocomplete, '
-      + 'mascara, e TODO campo class="suggest" do PJe: CEP da parte, ente/autoridade). No modo rapido '
-      + 'esses campos ficam com o texto mas a lista de sugestoes NAO abre -- nao troque por '
-      + 'KeyboardEvent em browser_javascript, use modo:"teclado" (isTrusted de verdade, keyCode incluso). '
-      + 'Sempre confira "lido" antes de seguir.',
+    description: 'Escreve num campo e devolve o que ficou nele em "lido": confira. modo rapido (padrao) seta o valor e dispara input/change. modo teclado digita de verdade: use em autocomplete, mascara e todo campo "suggest" do PJe (CEP, autoridade), onde o rapido nao abre a lista.',
     inputSchema: {
       type: 'object',
       properties: {

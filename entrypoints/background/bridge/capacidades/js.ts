@@ -1,6 +1,6 @@
 import { debuggerManager as dm, siteSimples } from '../../debugger-manager';
 import type { ModuloCapacidades } from './registro';
-import { TEXTOS_DESTRUTIVOS, TEXTOS_INOFENSIVOS, hostFinanceiro } from '../policy';
+import { COMO_PASSAR, TAMANHO_MAXIMO_DE_ROTULO, TEXTOS_DESTRUTIVOS, TEXTOS_INOFENSIVOS, financeiroEstaLiberado, hostFinanceiro, liberarFinanceiro } from '../policy';
 
 /**
  * Roda JS na pagina e devolve o retorno.
@@ -55,7 +55,7 @@ import { TEXTOS_DESTRUTIVOS, TEXTOS_INOFENSIVOS, hostFinanceiro } from '../polic
  * ── Obra 20 — docs/obra-20260904/20-javascript-fura-o-modo-somente-leitura.md ──
  *
  * `cap_js` nao entrava em `nomesQueAlteram()` (nunca declarou `altera`), entao
- * `document.querySelector('form').submit()` rodava liso na aba do usuario
+ * `document.querySelector('form').submit()` rodava liso na aba do usuário
  * mesmo em modo leitura — o furo mais largo da barreira. Marcar `altera: true`
  * incondicional consertaria isso, mas bloquearia TODO `browser_javascript` na
  * aba dele, leitura pura inclusa — e "olha isso aqui" e leitura.
@@ -68,7 +68,7 @@ import { TEXTOS_DESTRUTIVOS, TEXTOS_INOFENSIVOS, hostFinanceiro } from '../polic
  * de efeito colateral" e ABORTA antes de qualquer escrita observavel, com uma
  * excecao propria, em vez de deixar o efeito acontecer.
  *
- * MEDIDO na ponte de verdade em 05/09/2026 (aba-cobaia, nunca a do usuario —
+ * MEDIDO na ponte de verdade em 05/09/2026 (aba-cobaia, nunca a do usuário —
  * ver bridge-server/test/js-somente-leitura.js), 10 casos:
  *
  *   - leitura pura (`document.title`) — PASSA, devolve o valor normal.
@@ -91,7 +91,7 @@ import { TEXTOS_DESTRUTIVOS, TEXTOS_INOFENSIVOS, hostFinanceiro } from '../polic
  *
  *     CUSTO disto, que nao estava escrito em lugar nenhum ate agora: como
  *     QUALQUER `await` aborta (nao so um `await` que precede escrita),
- *     NENHUM JS assincrono que use `await` funciona na aba do usuario em
+ *     NENHUM JS assincrono que use `await` funciona na aba do usuário em
  *     modo somente leitura — nem um `await` de LEITURA pura (por exemplo
  *     `await fetch(url).then(r => r.json())` so para ler algo da rede, ou
  *     qualquer `await` numa Promise que so espera um timer). Quem for usar
@@ -138,7 +138,7 @@ type ExceptionDetails = {
  * Obra 16 (docs/obra-20260904/16-timeout-configuravel.md), REDESENHADA em
  * 06/09/2026 depois de o cetico medir e reprovar a primeira versao.
  *
- * MEDIDO na ponte de verdade (Chrome do usuario), tres vezes, sempre igual:
+ * MEDIDO na ponte de verdade (Chrome do usuário), tres vezes, sempre igual:
  *
  *   browser_javascript({ codigo: 'new Promise(r => setTimeout(() => r(1), 3000))', timeout_ms: 1000 })
  *
@@ -347,13 +347,59 @@ function tratarExcecao(exceptionDetails: ExceptionDetails, emSomenteLeitura: boo
   if (emSomenteLeitura && ehEfeitoColateralBarrado(exceptionDetails)) {
     throw new Error(
       '[somente leitura] este JS tenta alterar a aba do usuario (o navegador detectou efeito '
-      + 'colateral e abortou antes de rodar). Para agir nela, pergunte a ele e repita '
+      + 'colateral e abortou antes de rodar; await tambem nao vale aqui). Para agir nela, pergunte a ele e repita '
       + 'browser_use_current_tab com permitir_acao: true. Para rodar sem incomodar, volte para a '
       + 'sua aba com browser_use_own_tab.',
     );
   }
   const detalhe = exceptionDetails.exception?.description ?? exceptionDetails.text;
   throw new Error(`erro no script: ${detalhe}`);
+}
+
+interface RespostaDeEvaluate {
+  result: { value?: unknown; description?: string; objectId?: string };
+  exceptionDetails?: ExceptionDetails;
+}
+
+/**
+ * Erro de COMPILACAO: nada do script rodou, entao da para tentar de outra forma sem repetir efeito. Nao basta ser
+ * SyntaxError: `await r.json()` tambem rejeita com um, e ai o script JA rodou (esse vem com pilha, "at ...").
+ */
+export function naoChegouARodar(ex: ExceptionDetails | undefined): boolean {
+  const d = ex?.exception?.description ?? '';
+  return /^(Uncaught )?SyntaxError/.test(d) && !/\n\s+at /.test(d)
+    && /Illegal return statement|await is only valid|missing \) after argument list|has already been declared/.test(d);
+}
+
+/**
+ * Aceita o que o agente escreve: expressao, comandos soltos, `return` no corpo, `await` no topo e `const` repetido
+ * entre chamadas. Na aba do usuario (somente leitura) nao ha `await`: desde o Chrome 159, esperar promessa com
+ * `throwOnSideEffect` barra ate `1+1`, e a leitura por script estava toda recusada (24/12/2026). Tirar a espera nao abre
+ * brecha: promessa, microtarefa e setTimeout continuam barrados (medido). Primeiro como sempre; so se NAO COMPILOU tenta como bloco (modo do console) e como corpo de
+ * funcao async. Eram 121 dos 171 erros de browser_javascript em dois meses (24/12/2026).
+ */
+async function avaliarFlexivel(tabId: number, codigo: string, base: Record<string, unknown>): Promise<RespostaDeEvaluate> {
+  const avaliar = (expression: string, extra: object) => dm.send<RespostaDeEvaluate>(tabId, 'Runtime.evaluate', { ...base, expression, ...extra });
+  const primeiro = await avaliar(codigo, { returnByValue: true });
+  if (!naoChegouARodar(primeiro?.exceptionDetails)) return primeiro;
+
+  // Bloco + replMode: aceita await, devolve a ultima expressao e nao vaza const. Com replMode o valor nao sai por
+  // copia (volta {}), entao vem por referencia e e copiado no segundo passo.
+  const bloco = await avaliar(`{\n${codigo}\n}`, { replMode: true, returnByValue: false });
+  if (!naoChegouARodar(bloco?.exceptionDetails)) {
+    const objectId = bloco?.result?.objectId;
+    if (bloco?.exceptionDetails || !objectId) return bloco;
+    try {
+      return await dm.send<RespostaDeEvaluate>(tabId, 'Runtime.callFunctionOn', {
+        objectId, functionDeclaration: 'function(){ return this; }', returnByValue: true,
+        ...(base.throwOnSideEffect ? { throwOnSideEffect: true } : {}),
+      });
+    } finally {
+      dm.send(tabId, 'Runtime.releaseObject', { objectId }).catch(() => {});
+    }
+  }
+  const corpo = await avaliar(`(${base.throwOnSideEffect ? '' : 'async '}function(){\n${codigo}\n})()`, { returnByValue: true });
+  return naoChegouARodar(corpo?.exceptionDetails) ? primeiro : corpo;
 }
 
 /**
@@ -376,17 +422,11 @@ async function executarSemArgs(
   // extensao desistir de esperar por `comTemporizadorDeAbandono`, este `.then`
   // continua preso a ELA, entao a marca de FIM sai assim que o CDP realmente
   // responder — cedo (caminho feliz) ou tarde (depois de um estouro).
-  const bruto = dm.send<{
-    result: { value?: unknown; description?: string };
-    exceptionDetails?: ExceptionDetails;
-  }>(tabId, 'Runtime.evaluate', {
-    expression: codigo,
-    returnByValue: true,
-    awaitPromise: true,
+  const bruto = avaliarFlexivel(tabId, codigo, {
+    ...(emSomenteLeitura ? {} : { awaitPromise: true }),
     userGesture: true,
     ...(emSomenteLeitura ? { throwOnSideEffect: true } : {}),
     ...(typeof timeoutMs === 'number' && timeoutMs > 0 ? { timeout: timeoutMs } : {}),
-    // Sem replMode: ligado, ele quebra a serializacao e todo objeto volta como {}.
   });
   bruto.then(
     (r) => marcarExecucao(tabId, idExec, marcaDeFim(r?.exceptionDetails)),
@@ -456,10 +496,10 @@ async function executarComArgs(
       exceptionDetails?: ExceptionDetails;
     }>(tabId, 'Runtime.callFunctionOn', {
       objectId,
-      functionDeclaration: `async function(...args) {\n${codigo}\n}`,
+      functionDeclaration: `${emSomenteLeitura ? '' : 'async '}function(...args) {\n${codigo}\n}`,
       arguments: args.map((valor) => ({ value: valor })),
       returnByValue: true,
-      awaitPromise: true,
+      ...(emSomenteLeitura ? {} : { awaitPromise: true }), // ver avaliarFlexivel
       userGesture: true,
       ...(emSomenteLeitura ? { throwOnSideEffect: true } : {}),
       ...(typeof timeoutMs === 'number' && timeoutMs > 0 ? { timeout: timeoutMs } : {}),
@@ -541,7 +581,7 @@ async function executarJsSemFreio(
  * somente leitura o V8 ja aborta a escrita (obra 20); o guarda nao liga ali.
  */
 export interface FreioDoJs {
-  /** `confirm: true` no comando — o agente ja perguntou ao usuario. */
+  /** O usuario pediu esta acao (o agente citou o pedido dele). */
   confirmado: boolean;
 }
 
@@ -589,16 +629,17 @@ const SCRIPT_FREIO = String.raw`(function (cfg) {
     var c = el.closest ? (el.closest('button,a,[role="button"],input,summary,[onclick]') || el) : el;
     if (ehAba(c)) return null;
     var rs = rotulos(c);
-    // Liberado pelo usuario (22/10/2026): "Protocolar Inicial" no PJe do TJ-RO
+    // Liberado pelo usuário (22/10/2026): "Protocolar Inicial" no PJe do TJ-RO
     // so abre o resumo; texto exato e host (policy.ts, LIBERADOS_POR_SITE).
     var hostAqui = String(location.hostname || '').toLowerCase();
     if ((hostAqui === 'tjro.jus.br' || /\.tjro\.jus\.br$/.test(hostAqui)) && rs.length
       && rs.every(function (x) { return norm(x).trim().replace(/\s+/g, ' ') === 'protocolar inicial'; })) return null;
     for (var i = 0; i < rs.length; i++) {
-      var t = norm(rs[i]);
+      var t = norm(rs[i]).replace(/\s+/g, ' ').trim();
+      if (t.length > cfg.maximo) continue;
       for (var k = 0; k < (cfg.inofensivos || []).length; k++) t = t.split(cfg.inofensivos[k]).join(' ');
       for (var j = 0; j < cfg.destrutivos.length; j++) {
-        if (t.indexOf(cfg.destrutivos[j]) >= 0) {
+        if (new RegExp('(^|[^a-z0-9])' + cfg.destrutivos[j] + '($|[^a-z0-9])').test(t)) {
           return { texto: String(rs[i]).trim().slice(0, 80), gatilho: cfg.destrutivos[j] };
         }
       }
@@ -614,7 +655,7 @@ const SCRIPT_FREIO = String.raw`(function (cfg) {
       ? como + ' em "' + achado.texto + '" (' + onde + ') parece irreversivel (casou com "' + achado.gatilho + '")'
       : como + ' dentro de ' + est.cfg.financeiro + ', que e banco ou meio de pagamento';
     est.bloqueios.push(motivo);
-    throw new Error('[bloqueado] ' + motivo + '. Confirme com o usuario e repita browser_javascript com confirm: true.');
+    throw new Error('[bloqueado] ' + motivo + '. ' + cfg.comoPassar);
   };
   var julgar = function (como, el, alvos) {
     if (est.cfg.confirmado) return;
@@ -658,11 +699,15 @@ const SCRIPT_FREIO = String.raw`(function (cfg) {
 
 async function instalarFreioDoJs(tabId: number, freio: FreioDoJs): Promise<void> {
   const url = await chrome.tabs.get(tabId).then((t) => t.url).catch(() => undefined);
+  const banco = hostFinanceiro(url);
+  if (banco && freio.confirmado) liberarFinanceiro(tabId, banco);
   const cfg = {
     destrutivos: TEXTOS_DESTRUTIVOS,
     inofensivos: TEXTOS_INOFENSIVOS,
+    maximo: TAMANHO_MAXIMO_DE_ROTULO,
+    comoPassar: COMO_PASSAR,
     confirmado: freio.confirmado,
-    financeiro: hostFinanceiro(url),
+    financeiro: banco && !financeiroEstaLiberado(tabId, banco) ? banco : null,
   };
   // Se a instalacao falhar o erro sobe e o script nao roda: falha FECHADO.
   await dm.send(tabId, 'Runtime.evaluate', {
@@ -721,8 +766,7 @@ export async function executarJs(
   if (barrados.length > 0 && !(erro instanceof Error && erro.message.includes('[bloqueado]'))) {
     throw new Error(
       `[bloqueado] o script tentou ${barrados[0]}${barrados.length > 1 ? ` (+${barrados.length - 1})` : ''}; `
-      + 'o freio barrou esse disparo (o resto do script rodou). Confirme com o usuario e repita '
-      + 'browser_javascript com confirm: true.',
+      + `o freio barrou esse disparo (o resto do script rodou). ${COMO_PASSAR}`,
     );
   }
   if (erro) throw erro;

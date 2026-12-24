@@ -60,6 +60,14 @@ const inicioPorCtx = new WeakMap<ContextoCapacidade, number>();
  * tabId, a segunda chamada de `dm.on(tabId, metodo, fn)` adiciona a funcao ja
  * presente no Set — no-op. Vale para os dois listeners (abrir e fechar).
  */
+/** Quem esta com comando em andamento na aba e quer saber na hora que ela abriu uma pergunta. */
+const aoAbrir = new Map<number, Set<() => void>>();
+export function quandoAbrirDialogo(tabId: number, avisar: () => void): () => void {
+  const s = aoAbrir.get(tabId) ?? new Set();
+  aoAbrir.set(tabId, s.add(avisar));
+  return () => { s.delete(avisar); if (!s.size && aoAbrir.get(tabId) === s) aoAbrir.delete(tabId); };
+}
+
 const listenerAoAbrirPorAba = new Map<number, (params: ParamsDeEvento) => void>();
 const listenerAoFecharPorAba = new Map<number, (params: ParamsDeEvento) => void>();
 
@@ -74,6 +82,7 @@ function listenerDeAbrirDe(tabId: number): (params: ParamsDeEvento) => void {
         defaultPrompt: String(params.defaultPrompt ?? ''),
         desde: Date.now(),
       });
+      for (const avisar of [...(aoAbrir.get(tabId) ?? [])]) avisar();
     };
     listenerAoAbrirPorAba.set(tabId, fn);
   }
@@ -96,9 +105,14 @@ function listenerDeFecharDe(tabId: number): (params: ParamsDeEvento) => void {
 /** A mensagem que o agente ve — diz o que aconteceu, o que esta bloqueado e o remedio. */
 function mensagemDialogo(p: DialogoPendente): string {
   return `[dialogo aberto] a pagina em ${p.url} perguntou (${p.tipo}): "${p.mensagem}". `
-    + 'Nenhum comando roda nesta aba ate alguem responder. NAO responda por conta propria: '
-    + 'pergunte ao usuario e depois chame browser_dialog { aceitar: true|false, texto? }. '
-    + 'Ele tambem pode responder clicando na janela da ponte.';
+    + 'Nenhum comando roda nesta aba ate alguem responder. Se a resposta faz parte do que o usuario pediu, chame '
+    + 'browser_dialog { aceitar: true|false, texto? } e siga; se nao faz, ou se voce tem duvida, pergunte a ele no chat.';
+}
+
+/** Mensagem do dialogo aberto nesta aba, ou null. So le memoria: com dialogo aberto, chamada CDP fica presa. */
+export function dialogoAberto(tabId: number): string | null {
+  const p = pendentes.get(tabId);
+  return p ? mensagemDialogo(p) : null;
 }
 
 /**

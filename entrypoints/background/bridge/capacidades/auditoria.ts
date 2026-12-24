@@ -50,6 +50,7 @@ function resumoDe(ctx: ContextoCapacidade): string {
   const p = parametros(ctx);
   const partes: string[] = [];
 
+  if (ctx.pedido) partes.push(`pedido="${ctx.pedido.slice(0, 120)}"`);
   if (typeof p.url === 'string') partes.push(`url=${p.url.slice(0, 200)}`);
   if (ctx.ref !== undefined) partes.push(`ref=${ctx.ref}`);
   // browser_cookies_salvar: o arquivo para onde os cookies foram (nunca os valores).
@@ -68,7 +69,7 @@ function resumoDe(ctx: ContextoCapacidade): string {
     if (nomes.length > 0) partes.push(`caminhos=${nomes.join(',')}`);
   }
 
-  return partes.join(' ').slice(0, 200);
+  return partes.join(' ').slice(0, 320);
 }
 
 /**

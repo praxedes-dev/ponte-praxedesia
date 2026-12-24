@@ -1,6 +1,4 @@
-import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'wxt';
-import { nodeResolve } from '@rollup/plugin-node-resolve';
 
 // build:seguro compila para outra pasta (WXT_OUT_DIR) e so depois troca o conteudo
 // de .output/chrome-mv3 (scripts/build-seguro.mjs). O padrao continua .output.
@@ -8,16 +6,9 @@ export default defineConfig({
   outDir: process.env.WXT_OUT_DIR || '.output',
   extensionApi: 'chrome',
   modules: ['@wxt-dev/module-react'],
-  vite: () => ({
-    external: ['chromium-bidi/lib/cjs/bidiMapper/BidiMapper.js'],
-    plugins: [
-      tailwindcss(),
-      nodeResolve({ browser: true, resolveOnly: ['puppeteer-core'] }),
-    ],
-  }),
   manifest: {
     name: 'PraxedesIA v6',
-    version: '6.1.0',
+    version: '7.1.0',
     minimum_chrome_version: '125',
     description: 'Ponte entre os agentes locais e o Chrome real',
     action: {
@@ -32,12 +23,10 @@ export default defineConfig({
     },
     permissions: [
       'tabs',
-      'tabGroups',
       'debugger',
       'storage',
       'scripting',
       'sidePanel',
-      'offscreen',
       // Faxina periodica dos grupos de agente parado (setInterval morre com o SW).
       'alarms',
       'notifications',

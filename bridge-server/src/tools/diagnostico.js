@@ -5,13 +5,7 @@ import { buildTarget } from './_comum.js';
 export const TOOLS = [
   {
     name: 'browser_screenshot',
-    description:
-      'Captura a aba ativa em JPEG. Com ref, so o elemento — mais barato e sem ambiguidade '
-      + '(conferir um campo preenchido ou um numero de protocolo sem gastar a tela inteira). '
-      + 'Use so quando precisar mesmo ver o layout; para ler conteudo, use browser_read_page. '
-      + 'Tela inteira: sai em no maximo 1280x800 (avisa a escala quando reduz), so_se_mudou:true devolve texto '
-      + '"tela igual ao ultimo print" sem imagem se nada mudou, rotulos:true desenha [N] (o ref de browser_click) '
-      + 'nos interativos visiveis. Zoom: regiao com tela:true (coordenada da imagem do print) e escala 2.',
+    description: 'Print da aba em JPEG (ate 1280x800, avisa a escala). Use so para ver layout; para conteudo, browser_read_page. ref recorta um elemento; regiao com tela:true e escala:2 da zoom; so_se_mudou poupa imagem repetida; rotulos desenha [N] = ref.',
     inputSchema: {
       type: 'object',
       properties: {

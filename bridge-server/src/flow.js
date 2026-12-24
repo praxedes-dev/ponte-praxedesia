@@ -1,5 +1,5 @@
 /**
- * Google Flow em uma chamada (30/09/2026, pedido do usuario via sessao
+ * Google Flow em uma chamada (30/09/2026, pedido do usuário via sessao
  * "Google Flow alteracoes"). Cada tool aqui junta a sequencia que antes
  * custava de 5 a 12 chamadas, passando pelas MESMAS tools de sempre
  * (rodarTool: freio, somente leitura, aba explicita).
@@ -90,12 +90,7 @@ export const FLOW_TOOLS = [
   },
   {
     name: 'browser_flow_editar',
-    description:
-      'Google Flow (editor de imagem, Nano Banana 3): edita UMA regiao detectada de uma imagem e devolve o id da versao nova. Sem regiao, so '
-      + 'lista as regioes (rotulo em ingles + caixa em milesimos [ymin,xmin,ymax,xmax]) para voce escolher. acao: editar = muda a regiao '
-      + 'conforme o texto; cor = pinta a regiao com a cor hex; extrair = deixa so a regiao e apaga o resto, PNG transparente; '
-      + 'remover_fundo = tira o fundo da regiao, PNG transparente; remover = apaga a regiao (nao testada). A versao nova fica na pilha da '
-      + 'mesma imagem (nao entra solta na grade). Com baixar:"2K" ja baixa o arquivo. Sem enviar nada quando falta parametro.',
+    description: 'Google Flow (Nano Banana 3): edita uma regiao da imagem e devolve o id da versao nova. Sem regiao, so lista as regioes (rotulo em ingles + caixa [ymin,xmin,ymax,xmax] em milesimos). acao: editar (usa texto), cor (usa hex), extrair (so a regiao, PNG transparente), remover_fundo (PNG transparente), remover (nao testada). A versao nova pode ficar na pilha da propria imagem.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -500,7 +495,7 @@ async function gerar(input, ctx) {
   // Modo Agente (29/10/2026): o chip fica como o ultimo que mexeu deixou. Apagado,
   // o Flow gera no modo manual e ignora o que o comando pede de modelo e formato.
   // Modo Agente (10/11/2026): so mexe no chip se "agente" vier. Sem o parametro, fica
-  // como esta na tela (o usuario nao quer o Agente ligado a revelia).
+  // como esta na tela (o usuário nao quer o Agente ligado a revelia).
   const AGENTE = 'button.agent-mode-chip';
   if (typeof input.agente === 'boolean') {
     const quer = input.agente ? 'true' : 'false';
@@ -558,7 +553,7 @@ async function gerar(input, ctx) {
   };
 }
 
-// Pedido do usuario (09/11/2026): a ponte espera, nao o agente. Le a tela a
+// Pedido do usuário (09/11/2026): a ponte espera, nao o agente. Le a tela a
 // cada 1 s, ate 2 min, sem navegar nem instalar nada na pagina.
 async function esperarGeracao(input, ctx) {
   const teto = Math.min(120, Math.max(1, Number(input.max_s) || 120)) * 1000;
@@ -590,27 +585,8 @@ const VIS_P = `function vis(e){var r=e.getBoundingClientRect();return r.width>0&
 async function clicarMarcado(ctx, busca, rotulo, espera_ms = 5000) {
   const ok = await ctx.ate(`${VIS_P} ${busca} if(!e) return null; e.setAttribute('aria-label',${JSON.stringify(rotulo)}); return true;`, espera_ms, 250);
   if (!ok) return false;
-  await clicarComDecisao(ctx, { ariaLabel: rotulo, exato: true });
+  await ctx.tool('browser_click', { ariaLabel: rotulo, exato: true });
   return true;
-}
-
-/**
- * Clique que o freio da ponte pode barrar (ex.: a pilula "Remover", icone "delete"): a ponte avisa o usuario no
- * Windows e devolve "aguardando decisao" com um id. Espera a resposta dele (browser_decisao so espera, quem aprova
- * e ele, no botao); APROVADA = repete o MESMO clique uma vez. NEGADA ou sem resposta = erro, nada e enviado.
- */
-async function clicarComDecisao(ctx, args) {
-  const r = await ctx.tool('browser_click', args, false);
-  if (!r.isError) return r;
-  const id = /id:"([a-z0-9]+)"/i.exec(r.texto)?.[1];
-  if (!id || !/aguardando/i.test(r.texto)) throw new Error(`browser_click: ${r.texto.slice(0, 300)}`);
-  const d = await ctx.tool('browser_decisao', { id, esperar_s: 120 }, false);
-  if (!/APROVADA/.test(d.texto) || /NEGADA|CANCELADA/.test(d.texto)) {
-    throw new Error(`o usuario nao aprovou o clique barrado pelo freio (decisao ${id}): ${String(d.texto).replace(/\s+/g, ' ').slice(0, 200)}. Nada foi enviado.`);
-  }
-  const r2 = await ctx.tool('browser_click', args, false);
-  if (r2.isError) throw new Error(`browser_click (depois da aprovacao): ${r2.texto.slice(0, 300)}`);
-  return r2;
 }
 
 const HIST_IDS = `return Array.from(document.querySelectorAll('.history-step img[data-media-id]')).map(function(i){return i.getAttribute('data-media-id');}).filter(function(v,i,a){return a.indexOf(v)===i;});`;

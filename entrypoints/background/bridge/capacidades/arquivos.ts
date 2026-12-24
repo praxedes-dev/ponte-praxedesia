@@ -91,7 +91,7 @@ export async function anexarArquivos(
  *
  * Ate 05/09/2026 esta funcao chamava `executarJs` com DOIS argumentos: o
  * terceiro (`emSomenteLeitura`) caia no default `false` e o `fetch(...,
- * {credentials:'include'})` abaixo rodava liso — inclusive na aba do Dr.
+ * {credentials:'include'})` abaixo rodava liso — inclusive na aba do 
  * usuário, com o cookie de sessao dele — mesmo com o agente em modo leitura.
  * Medido por um cetico: `browser_javascript` com o MESMO fetch foi barrado
  * (`[somente leitura]`); `browser_download` nao foi. Ver

@@ -15,7 +15,7 @@
 import {
   existsSync, mkdirSync, readdirSync, statSync, renameSync, copyFileSync, unlinkSync, rmSync, writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
+import { CONFIG_DIR } from '../token.js';
 import { basename, dirname, join } from 'node:path';
 
 // Nome da subpasta de staging, igual ao SUBPASTA_STAGING de
@@ -23,7 +23,16 @@ import { basename, dirname, join } from 'node:path';
 // TRAVA: sem esta marca no caminho, este arquivo nao apaga diretorio nenhum.
 const MARCA_STAGING = '.praxedes-bridge-staging';
 
-const PASTA_PADRAO = join(homedir(), '.praxedes-bridge', 'downloads');
+const PASTA_PADRAO = join(CONFIG_DIR, 'downloads');
+
+/** Nome livre na pasta: "documento.pdf" do PJe vira "documento (1).pdf" em vez de apagar o anterior. */
+function destinoLivre(pasta, nome) {
+  const n = basename(String(nome ?? '').trim()) || 'arquivo-baixado';
+  const ponto = n.lastIndexOf('.');
+  let d = join(pasta, n);
+  for (let i = 1; existsSync(d); i += 1) d = join(pasta, ponto > 0 ? `${n.slice(0, ponto)} (${i})${n.slice(ponto)}` : `${n} (${i})`);
+  return d;
+}
 
 /** O arquivo mais recente da pasta, para quando o Chrome renomeia por colisao ("nome (1).ext"). */
 function maisRecenteDe(pasta) {
@@ -57,7 +66,7 @@ function maisRecenteDe(pasta) {
  */
 function moverParaDestino(origem, pastaDestino, nomeDestino) {
   mkdirSync(pastaDestino, { recursive: true });
-  const destino = join(pastaDestino, nomeDestino);
+  const destino = destinoLivre(pastaDestino, nomeDestino);
   try {
     renameSync(origem, destino);
   } catch (err) {
@@ -103,7 +112,7 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        pasta: { type: 'string', description: 'Pasta de destino (caminho do Windows). Padrao: ~/.praxedes-bridge/downloads.' },
+        pasta: { type: 'string', description: 'Pasta de destino (caminho do Windows). Padrao: a pasta downloads da configuracao da ponte.' },
         ttl_s: { type: 'number', description: 'Quanto tempo o armar espera o download comecar, em s. Padrao 20, teto 900 (arquivo que o site demora a preparar, ex. Flow 1080p).' },
       },
     },
@@ -141,12 +150,7 @@ export const TOOLS = [
       // cancelou o download dele. Os bytes vem aqui; grava e rele o disco.
       if (data?.sem_janela && data?.base64) {
         mkdirSync(pastaDestino, { recursive: true });
-        const nome = data.nome && String(data.nome).trim() ? basename(String(data.nome)) : 'arquivo-baixado';
-        let destino = join(pastaDestino, nome);
-        for (let i = 1; existsSync(destino); i += 1) {
-          const ponto = nome.lastIndexOf('.');
-          destino = join(pastaDestino, ponto > 0 ? `${nome.slice(0, ponto)} (${i})${nome.slice(ponto)}` : `${nome} (${i})`);
-        }
+        const destino = destinoLivre(pastaDestino, data.nome);
         writeFileSync(destino, Buffer.from(data.base64, 'base64'));
         const st = statSync(destino);
         if (st.size !== data.bytes || st.size === 0) {

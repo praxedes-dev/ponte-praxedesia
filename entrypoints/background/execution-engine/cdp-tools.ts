@@ -444,7 +444,7 @@ async function pontoPertenceAoElemento(
   tabId: number,
   objectId: string,
   rect: { x: number; y: number; w: number; h: number },
-): Promise<{ ok: true; x: number; y: number } | { ok: false; cobridor?: string }> {
+): Promise<{ ok: true; x: number; y: number } | { ok: false; fora?: boolean; cobridor?: string }> {
   const inset = Math.min(rect.w, rect.h) > 8 ? Math.min(rect.w, rect.h) * 0.2 : 0;
   const pontos: [number, number][] = [
     [rect.x + rect.w / 2, rect.y + rect.h / 2], // centro — testado primeiro
@@ -479,6 +479,15 @@ async function pontoPertenceAoElemento(
         const noPonto = document.elementFromPoint(p[0], p[1]);
         if (combina(noPonto)) return { ok: true, x: p[0], y: p[1] };
       }
+      // PJe: a lista de sugestoes do RichFaces fica aberta depois da escolha e nem Escape a fecha (12 cliques
+      // perdidos). Escolha ja feita, a lista so atrapalha: esconde e testa de novo. Ela reabre ao digitar.
+      for (let i = 0; i < 3; i++) {
+        const topo = document.elementFromPoint(pontos[0][0], pontos[0][1]);
+        const lista = topo && topo.closest && topo.closest('.rich-sb-common-container');
+        if (!lista || lista.contains(alvo)) break;
+        lista.style.display = 'none';
+        for (const p of pontos) if (combina(document.elementFromPoint(p[0], p[1]))) return { ok: true, x: p[0], y: p[1] };
+      }
       const primeiro = document.elementFromPoint(pontos[0][0], pontos[0][1]);
       let desc = null;
       if (primeiro) {
@@ -499,21 +508,34 @@ async function pontoPertenceAoElemento(
           desc += ' -- parece AVISO/banner/pesquisa por cima: feche-o (recusando o que for opcional) e tente de novo';
         }
       } else {
-        desc = 'nenhum elemento no ponto: o alvo esta FORA DA AREA VISIVEL da janela -- role ate ele (browser_scroll) e tente de novo';
+        // A ponte ja rolou ate o alvo. Se ele continua fora pela LATERAL, esta num menu recolhido (PJe: x=-450).
+        const r = alvo.getBoundingClientRect();
+        const lateral = r.right <= 0 || r.left >= innerWidth;
+        const abridor = lateral && Array.prototype.slice.call(document.querySelectorAll('a,button,[role=button]')).filter(function (b) {
+          const q = b.getBoundingClientRect();
+          return q.width > 0 && q.left >= 0 && q.right <= innerWidth
+            && /menu/i.test((b.innerText || '') + ' ' + (b.title || '') + ' ' + (b.getAttribute('aria-label') || ''));
+        })[0];
+        const nome = abridor && (abridor.innerText || abridor.title || abridor.getAttribute('aria-label') || '').trim().slice(0, 40);
+        desc = lateral
+          ? 'esta num MENU ou PAINEL RECOLHIDO, fora da janela (x=' + Math.round(r.left) + '). Rolar nao adianta: abra o menu'
+            + (nome ? ' ("' + nome + '")' : '') + ', depois o submenu, e repita com a mesma ref'
+          : 'continua fora da janela mesmo depois de a ponte rolar ate ele (' + Math.round(r.left) + ',' + Math.round(r.top) + '). Releia a pagina';
+        return { ok: false, fora: true, cobridor: desc };
       }
       return { ok: false, cobridor: desc };
     }
   `;
 
   try {
-    const r = await dm.send<{ result: { value: { ok: boolean; x?: number; y?: number; cobridor?: string } } }>(
+    const r = await dm.send<{ result: { value: { ok: boolean; x?: number; y?: number; fora?: boolean; cobridor?: string } } }>(
       tabId, 'Runtime.callFunctionOn',
       { objectId, functionDeclaration: checagem, arguments: [{ value: pontos }], returnByValue: true },
     );
     const v = r?.result?.value;
     if (!v) throw new Error('checagem nao devolveu valor');
     if (v.ok && v.x !== undefined && v.y !== undefined) return { ok: true, x: v.x, y: v.y };
-    return { ok: false, cobridor: v.cobridor };
+    return { ok: false, fora: v.fora, cobridor: v.cobridor };
   } catch (err) {
     // Fail-open: a checagem em si tropecou (nao um "coberto" de verdade).
     console.warn('[pontoPertenceAoElemento] checagem de cobertura falhou, seguindo com o clique no centro:', err);
@@ -860,6 +882,7 @@ async function resolverEClicarPorRef(tabId: number, backendNodeId: number): Prom
   // sai em coordenada LOCAL ao documento do proprio elemento (garantido pela
   // guarda 4c acima: se chegamos aqui, `rect` e mesmo LOCAL).
   const checagem = await pontoPertenceAoElemento(tabId, objectId, rect);
+  if (!checagem.ok && checagem.fora) throw new Error(`ref ${backendNodeId} ${checagem.cobridor}`);
   if (!checagem.ok) {
     throw new Error(
       `ref ${backendNodeId} esta coberto por outro elemento`
@@ -1339,44 +1362,6 @@ export async function resolveTarget(
     return { x, y };
   }
 
-  if (target.strategy === 'agent-id') {
-    // Guard: model sometimes emits strategy:"agent-id" with no agentId value.
-    // In that case, fall through to semantic search rather than crashing.
-    if (target.agentId === undefined || target.agentId === null) {
-      // treat as semantic (fall through below)
-    } else {
-      const result = await safeExecuteScript({
-        target: { tabId },
-        func: (agentId: number) => {
-          const el = document.querySelector(`[data-agent-id='${agentId}']`);
-          if (!el) return null;
-          const r = el.getBoundingClientRect();
-          if (r.width === 0 || r.height === 0) return null;
-          return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-        },
-        args: [target.agentId],
-      });
-      return (result?.[0]?.result as { x: number; y: number } | null) ?? null;
-    }
-  }
-
-  // Auto-correct: "semantic" + agentId combo → try agent-id first
-  if (target.strategy === 'semantic' && target.agentId !== undefined) {
-    const result = await safeExecuteScript({
-      target: { tabId },
-      func: (agentId: number) => {
-        const el = document.querySelector(`[data-agent-id='${agentId}']`);
-        if (!el) return null;
-        const r = el.getBoundingClientRect();
-        if (r.width === 0 || r.height === 0) return null;
-        return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-      },
-      args: [target.agentId],
-    });
-    const coords = (result?.[0]?.result as { x: number; y: number } | null) ?? null;
-    if (coords) return coords;
-    // Fall through to semantic search if agentId element not found
-  }
 
   // strategy: 'semantic' — require at least one criterion
   const { role = '', text = '', placeholder = '', ariaLabel = '' } = target;

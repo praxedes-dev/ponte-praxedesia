@@ -29,6 +29,42 @@ export interface OpcoesLeitura {
   ref?: number;
 }
 
+interface NoAX { nodeId: string; backendDOMNodeId?: number; childIds?: string[]; [k: string]: unknown }
+
+/**
+ * Pendura na arvore o conteudo dos iframes da MESMA origem: sem isto a leitura parava no `<iframe>` e o agente
+ * concluia que o campo nao existia. Os nos entram com o proprio backendNodeId, entao o ref funciona igual (o clique
+ * ja sabe converter coordenada de iframe da mesma origem). Moldura de outra origem continua em molduras.ts.
+ */
+async function pendurarIframes(tabId: number, nos: NoAX[]): Promise<void> {
+  type Quadro = { frame: { id: string; url: string; securityOrigin?: string }; childFrames?: Quadro[] };
+  const { frameTree } = await dm.send<{ frameTree: Quadro }>(tabId, 'Page.getFrameTree');
+  const origem = frameTree.frame.securityOrigin;
+  const filhos: Array<{ id: string }> = [];
+  const juntar = (q: Quadro) => {
+    for (const f of q.childFrames ?? []) {
+      // about:blank e srcdoc herdam a origem de quem os criou.
+      if (f.frame.securityOrigin !== origem && !f.frame.url.startsWith('about:')) continue;
+      filhos.push(f.frame);
+      juntar(f);
+    }
+  };
+  juntar(frameTree);
+  for (const [i, f] of filhos.slice(0, 12).entries()) {
+    try {
+      const dono = await dm.send<{ backendNodeId: number }>(tabId, 'DOM.getFrameOwner', { frameId: f.id });
+      const moldura = nos.find((n) => n.backendDOMNodeId === dono.backendNodeId);
+      if (!moldura) continue; // iframe escondido: nao esta na arvore
+      const sub = await dm.send<{ nodes?: NoAX[] }>(tabId, 'Accessibility.getFullAXTree', { frameId: f.id });
+      if (!sub?.nodes?.length) continue;
+      const nome = (id: string) => `q${i}:${id}`;
+      for (const n of sub.nodes) nos.push({ ...n, nodeId: nome(n.nodeId), childIds: n.childIds?.map(nome) });
+      moldura.childIds = [nome(sub.nodes[0].nodeId)];
+      moldura.ignored = false;
+    } catch { /* o iframe sumiu durante a leitura */ }
+  }
+}
+
 async function loaderIdAtual(tabId: number): Promise<string | undefined> {
   try {
     const r = await dm.send<{ frameTree?: { frame?: { loaderId?: string } } }>(tabId, 'Page.getFrameTree');
@@ -72,10 +108,6 @@ async function lerUmaVez(tabId: number, opts: OpcoesLeitura): Promise<PageState>
     });
 
     if (snapshotRes && snapshotRes.documents && snapshotRes.documents.length > 0) {
-      const doc = snapshotRes.documents[0];
-      const nodes = doc.nodes;
-      const layout = doc.layout;
-
       // DOMSnapshot returns parallel arrays.
       // layout.nodeIndex maps an index in 'layout' arrays back to an index in 'nodes' arrays.
       // ESCALA E ROLAGEM (23/09/2026): as caixas do DOMSnapshot vem em pixel
@@ -88,32 +120,46 @@ async function lerUmaVez(tabId: number, opts: OpcoesLeitura): Promise<PageState>
       let rolX = 0;
       let rolY = 0;
       try {
-        const m = await dm.send<{ result?: { value?: { d: number; x: number; y: number; w: number; h: number } } }>(tabId, 'Runtime.evaluate', {
-          expression: '({d: devicePixelRatio, x: scrollX, y: scrollY, w: innerWidth, h: innerHeight})', returnByValue: true,
+        const m = await dm.send<{ result?: { value?: { d: number; x: number; y: number; w: number; h: number; raiz: number } } }>(tabId, 'Runtime.evaluate', {
+          expression: '({d: devicePixelRatio, x: scrollX, y: scrollY, w: innerWidth, h: innerHeight, raiz: document.documentElement.getBoundingClientRect().width})', returnByValue: true,
         });
         escala = Number(m?.result?.value?.d) || 1;
+        // Janela minimizada roda com devicePixelRatio emulado em 1, mas o snapshot segue na escala do MONITOR
+        // (medido em 24/12/2026: tudo em dobro). A largura do <html> nos dois lados diz a escala de verdade.
+        const d0 = snapshotRes.documents[0];
+        const html = (d0.nodes?.parentIndex ?? []).findIndex((pai: number, i: number) => pai === 0 && d0.nodes.nodeType?.[i] === 1);
+        const larguraNoSnapshot = d0.layout?.bounds?.[(d0.layout.nodeIndex ?? []).indexOf(html)]?.[2];
+        const medida = larguraNoSnapshot / Number(m?.result?.value?.raiz);
+        if (medida > 0.2 && medida < 10 && Math.abs(medida - escala) > 0.02) escala = medida;
         rolX = Number(m?.result?.value?.x) || 0;
         rolY = Number(m?.result?.value?.y) || 0;
         janelaW = Number(m?.result?.value?.w) || Infinity;
         janelaH = Number(m?.result?.value?.h) || Infinity;
       } catch { /* sem medida: fica como vinha */ }
 
-      if (layout && layout.nodeIndex && nodes && nodes.backendNodeId) {
+      // Um documento por quadro. O do topo comeca em (0,0) menos a rolagem; o de um iframe, no canto do iframe
+      // menos a rolagem dele. O pai vem sempre antes do filho na lista.
+      const canto = new Map<number, { x: number; y: number }>([[0, { x: -rolX, y: -rolY }]]);
+      snapshotRes.documents.forEach((doc: any, d: number) => {
+        const o = canto.get(d);
+        const nodes = doc.nodes;
+        const layout = doc.layout;
+        if (!o || !layout?.nodeIndex || !nodes?.backendNodeId) return;
+        const caixaDoNo = new Map<number, { x: number; y: number }>();
         for (let i = 0; i < layout.nodeIndex.length; i++) {
-          const nodeIdx = layout.nodeIndex[i];
-          const backendNodeId = nodes.backendNodeId[nodeIdx];
           const bounds = layout.bounds[i]; // [x, y, width, height]
-
-          if (bounds && bounds.length >= 4) {
-            coordsMap.set(backendNodeId, {
-              x: bounds[0] / escala - rolX,
-              y: bounds[1] / escala - rolY,
-              width: bounds[2] / escala,
-              height: bounds[3] / escala,
-            });
-          }
+          if (!bounds || bounds.length < 4) continue;
+          const caixa = { x: bounds[0] / escala + o.x, y: bounds[1] / escala + o.y, width: bounds[2] / escala, height: bounds[3] / escala };
+          coordsMap.set(nodes.backendNodeId[layout.nodeIndex[i]], caixa);
+          caixaDoNo.set(layout.nodeIndex[i], caixa);
         }
-      }
+        const cd = nodes.contentDocumentIndex;
+        (cd?.index ?? []).forEach((no: number, k: number) => {
+          const c = caixaDoNo.get(no);
+          const filho = snapshotRes.documents[cd.value[k]];
+          if (c && filho) canto.set(cd.value[k], { x: c.x - (filho.scrollOffsetX ?? 0) / escala, y: c.y - (filho.scrollOffsetY ?? 0) / escala });
+        });
+      });
     }
   } catch (err) {
     console.warn('[AXTree] Failed to get DOM Snapshot:', err);
@@ -139,6 +185,7 @@ async function lerUmaVez(tabId: number, opts: OpcoesLeitura): Promise<PageState>
   try {
     // 2. Get the full Accessibility Tree
     const axTreeRes = await dm.send<any>(tabId, 'Accessibility.getFullAXTree');
+    if (axTreeRes?.nodes?.length) await pendurarIframes(tabId, axTreeRes.nodes).catch((e) => console.warn('[AXTree] iframes:', e));
 
     // Landmark/region roles that establish a named section context.
     // When we enter one of these with a name, we track it so interactive

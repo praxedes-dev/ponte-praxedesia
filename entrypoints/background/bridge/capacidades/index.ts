@@ -11,7 +11,8 @@ import { modulo as dialogo } from './dialogo';
 import { modulo as viewportGuarda } from './viewport-guarda';
 import { modulo as selectNativo } from './select-nativo';
 import { modulo as googleDocs } from './google-docs';
-import { modulo as decisao } from './decisao';
+import { modulo as cofre } from './cofre';
+import { modulo as hover } from './hover';
 
 // Stubs vazios, um por obra planejada (ver docs/obra-20260904/00-PLANO-DE-OBRA.md §3).
 // Cada pedreiro preenche o seu `capacidades` e, se precisar, `ganchos` — sem
@@ -37,6 +38,7 @@ import { modulo as consoleModulo } from './console';
 import { modulo as feedback } from './feedback';
 import { modulo as midia } from './midia';
 import { modulo as seletorArquivo } from './seletor-arquivo';
+import { modulo as mudou } from './mudou';
 // Por ultimo: o recibo (C1) olha o que assentar/confirmar ja deixaram para tras.
 import { modulo as recibo } from './recibo';
 // Ultimo: so contabiliza o que os outros modulos deixaram como resposta final.
@@ -74,8 +76,8 @@ export const errosDeRegistro: string[] = [];
 for (const modulo of [
   js, formulario, clique, arquivos, rede, emulacao, dialogo, viewportGuarda,
   desafio, esperaLogin, auditoria, uploadLote, formularioLote, autocomplete, abasFilhas,
-  downloadNativo, redeInspecao, historico, ritmo, destaque, assentar, confirmar,
-  screenshotRecorte, consoleModulo, feedback, midia, seletorArquivo, selectNativo, googleDocs, decisao, recibo, consumoPonte,
+  downloadNativo, redeInspecao, historico, ritmo, destaque, assentar, confirmar, mudou,
+  screenshotRecorte, consoleModulo, feedback, midia, seletorArquivo, selectNativo, googleDocs, cofre, hover, recibo, consumoPonte,
 ]) {
   try {
     registrar(modulo);
