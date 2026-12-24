@@ -25,6 +25,8 @@ export interface LoginDoCofre {
   auto: boolean;
   /** O agente pode usar em browser_entrar. */
   agente: boolean;
+  /** So o codigo de 2 fatores: usuario, senha ou certificado sao com o dono, e a ponte nao toca na tela de senha. */
+  soCodigo?: boolean;
   usuarioVisivel: string;
   temSenha: boolean;
   temCodigo: boolean;
@@ -34,7 +36,7 @@ interface Registro extends LoginDoCofre { iv: string; cifrado: string }
 interface Segredos { usuario?: string; senha?: string; totp?: ChaveTotp }
 
 export interface NovoLogin {
-  id?: string; nome: string; sites: string[]; auto?: boolean; agente?: boolean;
+  id?: string; nome: string; sites: string[]; auto?: boolean; agente?: boolean; soCodigo?: boolean;
   /** Ausente = manter o que ja existe; string vazia = apagar. */
   usuario?: string; senha?: string; totp?: string;
 }
@@ -121,6 +123,9 @@ export function salvarLogin(n: NovoLogin): Promise<LoginDoCofre> {
     if (n.usuario !== undefined) s.usuario = n.usuario.trim() || undefined;
     if (n.senha !== undefined) s.senha = n.senha || undefined;
     if (n.totp !== undefined) s.totp = n.totp.trim() ? lerChaveTotp(n.totp) : undefined;
+    const soCodigo = n.soCodigo ?? antigo?.soCodigo ?? false;
+    if (soCodigo) { delete s.usuario; delete s.senha; }
+    if (soCodigo && !s.totp) throw new Error('falta a chave do código: leia o QR code ou cole a chave');
     if (!sites.length && !s.totp) throw new Error('informe o site');
 
     const id = antigo?.id ?? crypto.randomUUID();
@@ -128,6 +133,7 @@ export function salvarLogin(n: NovoLogin): Promise<LoginDoCofre> {
       id, nome, sites,
       auto: n.auto ?? antigo?.auto ?? true,
       agente: n.agente ?? antigo?.agente ?? true,
+      soCodigo,
       usuarioVisivel: mascararUsuario(s.usuario), temSenha: Boolean(s.senha), temCodigo: Boolean(s.totp),
       ...(antigo?.usadoEm ? { usadoEm: antigo.usadoEm } : {}),
       ...await cifrar(id, sites, s),
@@ -306,6 +312,10 @@ async function entrarDeVerdade(tabId: number, id: string, o: { prazoMs?: number;
       if (Date.now() - feitaEm < 8_000 && !t.erro) { await dormir(400); continue; }
       return volta(false, `o site recusou ${etapa === 'codigo' ? 'o codigo' : 'o login'}${t.erro ? `: "${t.erro}"` : ''}. Nao vou repetir`);
     }
+    if (etapa !== 'codigo' && r.soCodigo) {
+      // Dono entrando com certificado ou senha dele: no automatico, espera calado a tela do codigo; ao agente, explica.
+      return volta(false, o.automatico ? undefined : `${r.nome} guarda so o codigo de 2 fatores: a entrada (senha ou certificado) e com o dono. Quando a tela do codigo aparecer, a ponte poe o codigo sozinha`);
+    }
     if (etapa === 'usuario' && !s.usuario) return volta(false, 'o site pede o usuario e este login nao tem usuario no cofre');
     if (etapa === 'codigo' && !s.totp) return volta(false, 'o site pede o codigo de 2 fatores e este login nao tem a chave do Authenticator no cofre');
 
@@ -342,8 +352,19 @@ async function talvezEntrar(tabId: number, url: string | undefined): Promise<voi
   const candidatos = (await registros()).filter((r) => r.auto && siteCasa(r.sites, url));
   // Dois logins automaticos no mesmo site: nao da para adivinhar qual; fica no botao do painel.
   if (candidatos.length !== 1) return;
-  const t = await rodarNaTela(tabId, { host: '' });
-  if (!t?.tela || t.tela === 'usuario') {
+  const t = await rodarNaTela(tabId, { host: '', codigoPorTexto: candidatos[0].soCodigo });
+  if (candidatos[0].soCodigo && t?.tela !== 'codigo') {
+    // A tela do codigo pode aparecer sem trocar de pagina: olha mais um pouco e desiste sem tocar em nada.
+    let achou = false;
+    for (let i = 0; i < 12 && !achou; i++) {
+      await dormir(1000);
+      if (emAndamento.has(tabId)) return;
+      const aba = await chrome.tabs.get(tabId).catch(() => null);
+      if (!aba || !siteCasa(candidatos[0].sites, aba.url)) return;
+      achou = (await rodarNaTela(tabId, { host: '', codigoPorTexto: true }))?.tela === 'codigo';
+    }
+    if (!achou) return;
+  } else if (!t?.tela || t.tela === 'usuario') {
     // Pagina que monta o login depois do load: olha de novo por alguns segundos.
     for (let i = 0; i < 8; i++) {
       await dormir(700);
@@ -389,13 +410,14 @@ async function importarDaAntiga(): Promise<{ trazidos: string[]; pulados: string
   const e = await chrome.runtime.sendMessage(ANTIGA, { tipo: 'ponte-exportar' }).catch(() => null) as Exportado | null;
   if (!e) throw new Error('a extensao "PJe - login automatico" nao respondeu. Ligue e recarregue ela em chrome://extensions e tente de novo');
   const novos: NovoLogin[] = [];
-  if (e.pje?.cpf && e.pje.senha) novos.push({ nome: 'PJe', sites: ['sso.cloud.pje.jus.br'], usuario: e.pje.cpf, senha: e.pje.senha, totp: e.pje.segredo ?? '' });
+  // PJe: CPF e senha pouco servem, quem entra e o certificado do dono (24/12/2026). Vem so o codigo.
+  if (e.pje?.segredo) novos.push({ nome: 'PJe', sites: ['sso.cloud.pje.jus.br'], totp: e.pje.segredo, soCodigo: true });
   if (e.oab?.email && e.oab.senha) novos.push({ nome: 'Portal de Assinaturas da OAB', sites: ['oab.portaldeassinaturas.com.br'], usuario: e.oab.email, senha: e.oab.senha });
   const cobertos = new Set(novos.flatMap((n) => n.sites));
   for (const c of e.contas ?? []) {
     const site = /github/i.test(c.nome) ? ['github.com'] : [];
     site.forEach((h) => cobertos.add(h));
-    novos.push({ nome: c.nome, sites: site, totp: c.segredo });
+    novos.push({ nome: c.nome, sites: site, totp: c.segredo, soCodigo: true });
   }
   for (const origem of e.sites ?? []) {
     const h = normalizarSite(origem);

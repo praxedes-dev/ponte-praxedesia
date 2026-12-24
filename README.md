@@ -46,7 +46,9 @@ de cada site. A partir daí:
 - o agente chama `browser_entrar` e entra sozinho, inclusive com o código de 6 dígitos;
 - se você quiser, a ponte também entra sozinha quando **você** abre o site;
 - o código de 2 fatores aparece no painel, com botão de copiar, como num aplicativo autenticador;
-- para cadastrar um 2 fatores novo, deixe o QR do site na tela e clique em **Ler o QR code da tela**.
+- para cadastrar um 2 fatores novo, deixe o QR do site na tela e clique em **Ler o QR code da tela**;
+- entra com certificado digital ou prefere digitar a senha? Escolha **Só o código**: a ponte não toca na tela de
+  senha e põe só o código quando ele for pedido.
 
 As senhas ficam criptografadas dentro do seu Chrome, não saem do computador, e o agente
 **nunca as vê**: se uma aparecer na página, a ponte apaga da resposta. O login só é preenchido no

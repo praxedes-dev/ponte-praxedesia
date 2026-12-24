@@ -489,6 +489,8 @@ async function definirProporcao(ctx, pedida) {
 
 async function gerar(input, ctx) {
   const uuid = await abrirProjeto(ctx, input);
+  // Depois de baixar, a aba fica no editor de uma imagem, que nao tem a barra de comando do projeto.
+  if (await ctx.js(`return /\\/edit\\//.test(location.pathname);`)) await ctx.tool('browser_navigate', { url: `${ctx.base}/project/${uuid}` });
   const campo0 = await ctx.ate(`var e=Array.from(document.querySelectorAll('[contenteditable=true]')).find(function(e){return e.getBoundingClientRect().width>0;});
     return !!e;`, 20_000);
   if (!campo0) throw new Error('campo de comando nao achado');
@@ -529,10 +531,19 @@ async function gerar(input, ctx) {
   const fim = Date.now() + (Number(input.espera_s) || 240) * 1000;
   await esperar(4000);
   let terminou = false;
+  // O "NN%" demora a aparecer: sem ver a geracao comecar, a ferramenta respondia "terminou" com 3% na tela (24/12/2026).
+  let comecou = false;
+  const semSinalAte = Date.now() + 20_000;
   while (Date.now() < fim) {
     const st = await ctx.js(`return {parar: !!document.querySelector('[aria-label="Parar"]'), pct: /\\b\\d{1,3}%/.test((document.querySelector('main')||document.body).innerText)};`);
-    if (!st.parar && !st.pct) { terminou = true; break; }
-    await esperar(3000);
+    if (st.parar || st.pct) comecou = true;
+    else if (comecou || Date.now() > semSinalAte || ((await ctx.js(LISTAR_GRADE)) || []).some((x) => !antes.has(x.id))) { terminou = true; break; }
+    await esperar(comecou ? 3000 : 1000);
+  }
+  // A imagem pronta entra na grade um instante depois de o "NN%" sumir.
+  for (let i = 0; terminou && comecou && i < 8; i++) {
+    if (((await ctx.js(LISTAR_GRADE)) || []).some((x) => !antes.has(x.id)) || (Number(await ctx.js(`return document.querySelectorAll('flow-video-tile').length;`)) || 0) > videosAntes) break;
+    await esperar(1000);
   }
   const g = (await ctx.js(LISTAR_GRADE)) || [];
   const novos = g.filter((x) => !antes.has(x.id)).map((x) => x.id);

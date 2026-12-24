@@ -1973,7 +1973,12 @@ class BridgeClient {
     const { janelaDaPonte } = await chrome.storage.local.get('janelaDaPonte');
     const janelas = (await chrome.windows.getAll({ windowTypes: ['normal'], populate: true }))
       .filter((w) => w.id !== janelaDaPonte); // a janela da ponte nao e "do usuario"
-    const candidata = janelas.find((w) => w.focused) ?? janelas[0];
+    // Quem pede "olha isso" esta com o foco no chat, nao no Chrome: vale a janela aberta cuja aba ele viu por ultimo. Sem
+    // isto vinha a primeira da lista, que podia ser a janela minimizada de outra ponte (medido em 24/12/2026).
+    const aVista = (w: chrome.windows.Window) => { const t = w.tabs?.find((x) => x.active); return w.state !== 'minimized' && Boolean(t?.url) && t?.url !== 'about:blank'; };
+    const vistaEm = (w: chrome.windows.Window) => w.tabs?.find((x) => x.active)?.lastAccessed ?? 0;
+    const porUso = [...janelas].sort((a, b) => Number(aVista(b)) - Number(aVista(a)) || vistaEm(b) - vistaEm(a));
+    const candidata = janelas.find((w) => w.focused) ?? porUso[0];
     const ativa = candidata?.tabs?.find((t) => t.active) ?? candidata?.tabs?.[0];
     if (ativa?.id === undefined) throw new Error('nao achei a aba em que o usuario esta');
 

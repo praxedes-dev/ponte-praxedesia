@@ -19,7 +19,7 @@ function Guardado({ chave, titulo, ajuda, vazio, secreto = false, depois }: {
         <span className="com-botao">
           <input value={novo} onChange={(e) => { setNovo(e.target.value); setSalvo(false); }} spellCheck={false}
             placeholder={atual ? (secreto ? `••••••••${atual.slice(-4)}` : atual) : vazio} />
-          <button type="submit" disabled={!novo.trim()}>Salvar</button>
+          <button type="submit" className="link" disabled={!novo.trim()}>Salvar</button>
         </span>
         <small>{salvo ? depois : ajuda}</small>
       </label>
@@ -32,6 +32,7 @@ export function Ajustes() {
   useEffect(() => { chrome.storage.local.get('avisosEspera', (r) => setAvisos(r.avisosEspera !== false)); }, []);
   return (
     <>
+      <h1>Ajustes</h1>
       <label className="chave">
         <span><b>Lembrete no Windows</b><small>Quando aparece um login sem senha no cofre ou um captcha que o agente não passou. Some sozinho e nada fica esperando por ele.</small></span>
         <input type="checkbox" role="switch" checked={avisos} onChange={(e) => { setAvisos(e.target.checked); void chrome.storage.local.set({ avisosEspera: e.target.checked }); }} />
