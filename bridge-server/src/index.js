@@ -24,6 +24,7 @@ import { UPLOAD_CLIQUE_TOOL, uploadPorClique } from './upload-clique.js';
 import { FLOW_TOOLS, executarFlow } from './flow.js';
 import { GEMINI_TOOLS, executarGemini } from './gemini.js';
 import { AISTUDIO_TOOLS, executarAistudio } from './aistudio.js';
+import { NOTEBOOK_TOOLS, executarNotebook } from './notebook.js';
 import { limitarResposta } from './saida.js';
 import { prefixoDoCaderno } from './caderno.js';
 import { MEDICAO_ARQ, tamanhoDaResposta, ehClienteDeTeste } from './consumo.js';
@@ -129,6 +130,7 @@ function listaDeTools() {
     ...FLOW_TOOLS.map((t) => ({ ...t, inputSchema: comAba(t.inputSchema) })),
     ...GEMINI_TOOLS.map((t) => ({ ...t, inputSchema: comAba(t.inputSchema) })),
     ...AISTUDIO_TOOLS.map((t) => ({ ...t, inputSchema: comAba(t.inputSchema) })),
+    ...NOTEBOOK_TOOLS.map((t) => ({ ...t, inputSchema: comAba(t.inputSchema) })),
     ...TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema: comAba(inputSchema) })),
   ];
   return todas.filter((t) => (process.env.PRAXEDES_BRIDGE_ENXUTO === '1' ? TOOLS_ENXUTO.has(t.name) : !OCULTAS.has(t.name)));
@@ -201,6 +203,17 @@ async function tratarChamada(req) {
     try {
       const rel = await executarAistudio(name, input, rodarTool, enviar);
       return textResult(JSON.stringify(rel, null, 1));
+    } catch (err) {
+      return errorResult(err.message);
+    }
+  }
+
+  const doCaderno = NOTEBOOK_TOOLS.find((t) => t.name === name);
+  if (doCaderno) {
+    const falta = parametroFaltando(doCaderno, input);
+    if (falta) return errorResult(falta);
+    try {
+      return textResult(JSON.stringify(await executarNotebook(name, input, enviar, (acao, args, timeout) => link.send(acao, args, timeout)), null, 1));
     } catch (err) {
       return errorResult(err.message);
     }

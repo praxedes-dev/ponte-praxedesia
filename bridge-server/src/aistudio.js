@@ -68,7 +68,7 @@ const FERRAMENTAS = {
   url: 'Browse the url context',
 };
 
-function contaPadrao() {
+export function contaPadrao() {
   try { const s = readFileSync(ARQ_CONTA, 'utf8').trim(); if (s) return s; } catch { /* sem arquivo */ }
   return '0';
 }
