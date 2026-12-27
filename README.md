@@ -88,6 +88,10 @@ Também tem ferramentas de uma chamada para o **Google AI Studio**
 (`browser_aistudio_gerar`, `browser_aistudio_esperar`; com o Nano Banana 3, imagem até 8K e PNG transparente) e para o site do **Gemini**
 (`browser_gemini_imagem`, `browser_gemini_video`).
 
+E para o **Gemini Notebook** (o antigo NotebookLM): `browser_notebook_perguntar` faz uma pergunta a um caderno seu e devolve a resposta
+com as citações, cada uma com o nome da fonte e o trecho literal; `browser_notebook_listar` mostra cadernos e fontes, e `browser_notebook_fonte`
+lê o texto de uma fonte. São rotas internas do site: se o Google mudar algo, a ferramenta avisa em vez de inventar.
+
 ### Travas (ligadas por padrão)
 
 - **Pediu, passa.** Excluir, assinar, pagar, protocolar ou mexer em site de banco só acontece se
